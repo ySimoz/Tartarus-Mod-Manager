@@ -102,6 +102,10 @@ xcodebuild test \
 
 Release artifacts (`TartarusManager-<version>-arm64.dmg`, `.zip`, and `SHA256SUMS.txt`) are written to `dist/`.
 
+## AI Development Disclosure
+
+Tartarus Mod Manager (SwiftUI app, native C++/Objective-C++/Rust mod loader, unit tests, and documentation) was built using **Google Gemini** via **Antigravity** under human direction, review, and testing by [@ySimoz](https://github.com/ySimoz).
+
 ## Icon & Asset Attribution (No AI Assets)
 
 Tartarus Mod Manager contains **no AI-generated images** and **no copyrighted game assets**.
