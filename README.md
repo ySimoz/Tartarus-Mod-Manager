@@ -8,6 +8,23 @@
   Native macOS mod manager for <strong>Hades II</strong>
 </p>
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/installed-mods.png" alt="Tartarus Mod Manager — Installed mods and floating launch dock" />
+      <br />
+      <sub><strong>Installed mods</strong> — profile management, per-mod toggles, and floating launch dock</sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/thunderstore.png" alt="Tartarus Mod Manager — Thunderstore browser with macOS compatibility badge" />
+      <br />
+      <sub><strong>Thunderstore</strong> — live macOS compatibility checks, dependencies, and collapsed launch control</sub>
+    </td>
+  </tr>
+</table>
+
 ## Features
 
 - **Native Apple Silicon loader (`libHell2Modding.dylib`):** Hooks Lua (`Dobby` + `lovely-lib` + `LPeg`), SJSON data tables, mod asset packages (`.pkg`), and an in-game `Dear ImGui` Metal overlay without Wine or CrossOver.
@@ -15,6 +32,17 @@
 - **Isolated profiles & local `.zip` import:** Switch profiles cleanly, enable/disable mods without deleting configs, and import local `.zip` archives with strict zip-slip, symlink, and size checks.
 - **Direct & Steam launch modes:** Launch vanilla (`Launch vanilla`) or modded (`Launch modded`) right from the dock, or configure Steam once so modded launches go through Steam while clicking Play inside Steam stays vanilla.
 - **Live Console:** Tails loader output, game logs, and surfaced Lua/plugin errors in real time.
+
+## Mod Compatibility
+
+> [!WARNING]
+> **Mods built specifically for Windows do not work on native macOS Hades II.** Any mod shipping Windows native binaries (`.dll`, `.exe`, `.bat`, `.cmd`, `.ps1`, `.msi`, `.sys`) cannot execute inside the macOS Apple Silicon binary. Pure Lua mods, `lovely.toml` patches, SJSON data mods, and `.pkg` asset mods run natively.
+
+Tartarus Mod Manager automatically inspects Thunderstore archives (and local `.zip` imports) and tells you which mods are compatible with macOS right in the app:
+
+- **`macOS compatible`:** No Windows binaries were detected in the archive.
+- **`Windows binaries`:** Lists the exact incompatible Windows files before you install (and flags installed mods with a warning icon).
+- **`Provided by native loader` / `Not needed with Tartarus`:** Windows loader and manager packages (`Hell2Modding`, `ReturnOfModding`, `r2modman`) are already handled natively by Tartarus.
 
 ## System Requirements
 
