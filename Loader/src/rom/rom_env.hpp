@@ -1,8 +1,10 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <vector>
 
 struct lua_State;
 
@@ -57,5 +59,22 @@ bool has_sjson_hook_for_path(const std::string& full_path);
 
 /// Runs matching SJSON hooks on `content`; returns true if `content` was modified.
 bool apply_sjson_hooks(const std::string& full_path, std::string& content, PCallKFn raw_pcallk);
+
+/// Resolves a registered file redirect (`register_sjson_file`, `register_plugin_file`,
+/// `register_file_redirect`, or `rom.audio.load_bank`) for an engine path or component.
+bool resolve_registered_file_path(const char* base_path, const char* path_component, std::string& out_abs_path);
+
+/// Returns override package HashGuid list if `package_id` has overrides registered.
+bool get_package_overrides(uint32_t package_id, std::vector<uint32_t>& out_ids);
+
+/// Sets or clears the pending audio bank path for `rom.audio.load_bank`.
+void set_pending_audio_bank_path(std::string path);
+
+/// Returns extra mod content directories (`plugins_data/*/Content/<subDir>` and
+/// `plugins_data/*/Hell2Modding-SJSON/<rest>`) to enumerate alongside vanilla `Content/<subDir>`.
+std::vector<std::string> collect_extra_content_dirs(const char* sub_dir);
+
+/// Registers all non-vanilla regular files in `abs_dir` under `sub_dir/<filename>`.
+void register_directory_files(const char* sub_dir, const std::string& abs_dir);
 
 }  // namespace hell2modding::rom

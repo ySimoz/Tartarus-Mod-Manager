@@ -1,4 +1,5 @@
 #include "rom_env.hpp"
+#include "hades_paths.hpp"
 #include "overlay_layout.hpp"
 
 #include "../hooks/lua_api.hpp"
@@ -144,6 +145,10 @@ std::string normalize_slashes(std::string s) {
     return s;
 }
 
+std::string resolve_mod_fs_path(std::string_view raw) {
+    return map_hades1_windows_path(normalize_slashes(std::string(raw)));
+}
+
 std::string normalize_sjson_path(std::string_view p) {
     std::string out;
     out.reserve(p.size());
@@ -210,6 +215,17 @@ std::string resolve_content_dir() {
     // <App>.app/Contents/MacOS/<Exe> -> <App>.app/Contents/Resources/Content
     std::filesystem::path content = exe.parent_path().parent_path() / "Resources" / "Content";
     return content.string();
+}
+
+std::string resolve_game_install_dir() {
+    const auto info = macho::get_main_image_info();
+    if (!info.path) {
+        return "";
+    }
+    std::filesystem::path exe(info.path);
+    // <Common>/Hades II/<App>.app/Contents/MacOS/<Exe> -> <Common>/Hades II/<App>.app
+    // Matches Windows <Common>/Hades II/Ship depth so two get_parent() calls land on <Common>.
+    return exe.parent_path().parent_path().parent_path().string();
 }
 
 void set_cfunc(lua_State* L, const char* field, lua_CFunction fn) {
@@ -284,6 +300,12 @@ int lua_paths_content(lua_State* L) {
     return 1;
 }
 
+int lua_paths_game_install(lua_State* L) {
+    static const std::string install_dir = resolve_game_install_dir();
+    g_lua.pushstring(L, install_dir.c_str());
+    return 1;
+}
+
 int lua_path_combine(lua_State* L) {
     const int n = g_lua.gettop(L);
     std::filesystem::path acc;
@@ -293,6 +315,12 @@ int lua_path_combine(lua_State* L) {
         const char* part = g_lua.tolstring(L, i, &len);
         if (!part || len == 0) continue;
         std::string norm = normalize_slashes(std::string(part, len));
+        if (part[0] == '/' && !acc.empty()) {
+            // Preserve genuine POSIX absolute paths passed as later arguments;
+            // leading backslashes ('\sub') remain relative to `acc`.
+            acc = norm;
+            continue;
+        }
         while (!norm.empty() && !acc.empty() && norm.front() == '/') {
             norm.erase(norm.begin());
         }
@@ -346,7 +374,7 @@ int lua_path_list_entries(lua_State* L, bool want_dirs) {
     if (!s) return 1;
     std::error_code ec;
     int idx = 1;
-    for (const auto& entry : std::filesystem::directory_iterator(normalize_slashes(s), ec)) {
+    for (const auto& entry : std::filesystem::directory_iterator(resolve_mod_fs_path(s), ec)) {
         if (want_dirs ? entry.is_directory(ec) : entry.is_regular_file(ec)) {
             g_lua.pushstring(L, entry.path().string().c_str());
             g_lua.rawseti(L, -2, idx++);
@@ -381,21 +409,47 @@ int lua_path_extension(lua_State* L) {
 int lua_path_exists(lua_State* L) {
     const char* s = lua_tostring(L, 1);
     std::error_code ec;
-    g_lua.pushboolean(L, (s && std::filesystem::exists(normalize_slashes(s), ec)) ? 1 : 0);
+    g_lua.pushboolean(L, (s && std::filesystem::exists(resolve_mod_fs_path(s), ec)) ? 1 : 0);
     return 1;
 }
 
 int lua_path_is_directory(lua_State* L) {
     const char* s = lua_tostring(L, 1);
     std::error_code ec;
-    g_lua.pushboolean(L, (s && std::filesystem::is_directory(normalize_slashes(s), ec)) ? 1 : 0);
+    g_lua.pushboolean(L, (s && std::filesystem::is_directory(resolve_mod_fs_path(s), ec)) ? 1 : 0);
     return 1;
 }
 
 int lua_path_is_file(lua_State* L) {
     const char* s = lua_tostring(L, 1);
     std::error_code ec;
-    g_lua.pushboolean(L, (s && std::filesystem::is_regular_file(normalize_slashes(s), ec)) ? 1 : 0);
+    g_lua.pushboolean(L, (s && std::filesystem::is_regular_file(resolve_mod_fs_path(s), ec)) ? 1 : 0);
+    return 1;
+}
+
+int lua_path_copy_file(lua_State* L) {
+    const char* src_raw = lua_tostring(L, 1);
+    const char* dst_raw = lua_tostring(L, 2);
+    if (!src_raw || !dst_raw) {
+        g_lua.pushboolean(L, 0);
+        g_lua.pushstring(L, "invalid copy_file path");
+        return 2;
+    }
+    const std::filesystem::path src(resolve_mod_fs_path(src_raw));
+    const std::filesystem::path dst(normalize_slashes(dst_raw));
+    std::error_code ec;
+    if (dst.has_parent_path()) {
+        std::filesystem::create_directories(dst.parent_path(), ec);
+    }
+    const bool ok = std::filesystem::copy_file(
+        src, dst, std::filesystem::copy_options::overwrite_existing, ec);
+    if (!ok) {
+        g_lua.pushboolean(L, 0);
+        const std::string msg = ec ? ec.message() : "copy_file failed";
+        g_lua.pushstring(L, msg.c_str());
+        return 2;
+    }
+    g_lua.pushboolean(L, 1);
     return 1;
 }
 
@@ -712,7 +766,15 @@ int lua_io_open(lua_State* L) {
     const char* mode = g_lua.gettop(L) >= 2 ? lua_tostring(L, 2) : "r";
     if (!mode || mode[0] == '\0') mode = "r";
 
-    const std::string norm_path = normalize_slashes(raw_path);
+    const bool is_write = mode[0] == 'w' || mode[0] == 'a' || std::strchr(mode, '+') != nullptr;
+    const std::string norm_path = is_write ? normalize_slashes(raw_path) : resolve_mod_fs_path(raw_path);
+    if (is_write) {
+        std::error_code ec;
+        const std::filesystem::path parent = std::filesystem::path(norm_path).parent_path();
+        if (!parent.empty()) {
+            std::filesystem::create_directories(parent, ec);
+        }
+    }
     FILE* fp = std::fopen(norm_path.c_str(), mode);
     if (!fp) {
         g_lua.pushnil(L);
@@ -729,7 +791,7 @@ int lua_io_output(lua_State* L) {
         return 1;
     }
     if (g_lua.type(L, 1) == LUA_TSTRING) {
-        const std::string norm_path = normalize_slashes(lua_tostring(L, 1));
+        const std::string norm_path = resolve_mod_fs_path(lua_tostring(L, 1));
         FILE* fp = std::fopen(norm_path.c_str(), "w");
         if (!fp) {
             return lua_error_msg(L, std::strerror(errno));
@@ -755,7 +817,7 @@ int lua_io_flush(lua_State* L) {
 
 int lua_io_lines_global(lua_State* L) {
     if (g_lua.gettop(L) >= 1 && g_lua.type(L, 1) == LUA_TSTRING) {
-        const std::string norm_path = normalize_slashes(lua_tostring(L, 1));
+        const std::string norm_path = resolve_mod_fs_path(lua_tostring(L, 1));
         FILE* fp = std::fopen(norm_path.c_str(), "r");
         if (!fp) {
             return lua_error_msg(L, std::strerror(errno));
@@ -1117,6 +1179,51 @@ void init_lua_stdlib_compat(lua_State* L) {
     } else {
         lua_pop(L, 1);
     }
+
+    // Wrap global `loadfile` so Windows-style & Hades 1 paths resolve through `resolve_mod_fs_path`.
+    auto lua_loadfile_compat = +[](lua_State* state) -> int {
+        const char* raw_path = g_lua.gettop(state) >= 1 ? lua_tostring(state, 1) : nullptr;
+        if (!raw_path || !g_lua.loadbufferx) {
+            g_lua.pushnil(state);
+            g_lua.pushstring(state, "loadfile: invalid filename");
+            return 2;
+        }
+        const std::string resolved = resolve_mod_fs_path(raw_path);
+        std::ifstream in(resolved, std::ios::binary);
+        if (!in) {
+            g_lua.pushnil(state);
+            const std::string err = "cannot open " + resolved + ": " + std::strerror(errno);
+            g_lua.pushstring(state, err.c_str());
+            return 2;
+        }
+        std::stringstream ss;
+        ss << in.rdbuf();
+        std::string code = ss.str();
+        if (code.size() >= 3 &&
+            static_cast<unsigned char>(code[0]) == 0xEF &&
+            static_cast<unsigned char>(code[1]) == 0xBB &&
+            static_cast<unsigned char>(code[2]) == 0xBF) {
+            code.erase(0, 3);
+        }
+        const char* mode = (g_lua.gettop(state) >= 2 && g_lua.type(state, 2) == LUA_TSTRING)
+                               ? lua_tostring(state, 2)
+                               : "bt";
+        const std::string chunk_name = "@" + resolved;
+        if (g_lua.loadbufferx(state, code.data(), code.size(), chunk_name.c_str(), mode) != LUA_OK) {
+            g_lua.pushnil(state);
+            g_lua.pushvalue(state, -2);
+            return 2;
+        }
+        if (g_lua.gettop(state) >= 3 && g_lua.type(state, 3) != LUA_TNIL && g_lua.setupvalue) {
+            g_lua.pushvalue(state, 3);
+            if (!g_lua.setupvalue(state, -2, 1)) {
+                lua_pop(state, 1);
+            }
+        }
+        return 1;
+    };
+    lua_pushcfunction(L, lua_loadfile_compat);
+    g_lua.setglobal(L, "loadfile");
 }
 
 // ============================================================================
@@ -1166,6 +1273,228 @@ int lua_data_on_sjson_read_as_string(lua_State* L) {
         log_fmt("Registered SJSON hook for %s", path);
     }
     return 0;
+}
+
+std::mutex g_redirect_mutex;
+std::unordered_map<std::string, std::string> g_file_redirects;       // normalized relpath (lowercase) -> abs path
+std::unordered_map<std::string, std::string> g_filename_redirects;   // normalized basename (lowercase) -> abs path
+std::unordered_map<uint32_t, std::vector<uint32_t>> g_package_overrides;
+std::string g_pending_audio_bank_path;
+
+std::string normalize_rel_key(std::string_view p) {
+    std::string out = normalize_sjson_path(p);
+    while (!out.empty() && out.front() == '/') {
+        out.erase(out.begin());
+    }
+    while (!out.empty() && out.back() == '/') {
+        out.pop_back();
+    }
+    return out;
+}
+
+bool register_redirect_entry(const std::string& rel_key_raw, const std::string& abs_path) {
+    const std::string rel_key = normalize_rel_key(rel_key_raw);
+    const std::string norm_abs = normalize_slashes(abs_path);
+    if (rel_key.empty() || norm_abs.empty()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(g_redirect_mutex);
+    g_file_redirects[rel_key] = norm_abs;
+    const auto slash = rel_key.rfind('/');
+    const std::string base = (slash != std::string::npos) ? rel_key.substr(slash + 1) : rel_key;
+    if (!base.empty() && g_filename_redirects.find(base) == g_filename_redirects.end()) {
+        g_filename_redirects[base] = norm_abs;
+    }
+    return true;
+}
+
+void scan_sjson_data_directory(const std::filesystem::path& base_dir) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(base_dir, ec)) {
+        return;
+    }
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(base_dir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        if (to_ascii_lower(entry.path().extension().string()) != ".sjson") continue;
+        const auto rel = std::filesystem::relative(entry.path(), base_dir, ec);
+        if (ec) continue;
+        register_redirect_entry("Game/" + rel.generic_string(), entry.path().string());
+    }
+}
+
+void scan_plugin_content_directory(const std::filesystem::path& content_dir) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(content_dir, ec)) {
+        return;
+    }
+    static const std::filesystem::path vanilla_content = resolve_content_dir();
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(content_dir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        const std::string fname = entry.path().filename().string();
+        if (fname.empty() || fname[0] == '.') continue;
+        const auto rel = std::filesystem::relative(entry.path(), content_dir, ec);
+        if (ec) continue;
+        const std::string rel_str = rel.generic_string();
+        if (!vanilla_content.empty() && std::filesystem::is_regular_file(vanilla_content / rel_str, ec)) {
+            continue;
+        }
+        register_redirect_entry(rel_str, entry.path().string());
+    }
+}
+
+int lua_data_get_hash_guid_from_string(lua_State* L) {
+    size_t len = 0;
+    const char* s = g_lua.tolstring(L, 1, &len);
+    if (!s) {
+        g_lua.pushinteger(L, 0);
+        return 1;
+    }
+    using LookupFn = uint32_t (*)(const char*, size_t);
+    static auto lookup = reinterpret_cast<LookupFn>(
+        macho::resolve_local_symbol("__ZN3sgg8HashGuid6LookupEPKcm"));
+    if (!lookup) {
+        g_lua.pushinteger(L, 0);
+        return 1;
+    }
+    const uint32_t id = lookup(s, len);
+    push_lua_number(L, static_cast<double>(id));
+    return 1;
+}
+
+int lua_data_get_string_from_hash_guid(lua_State* L) {
+    const uint32_t id = static_cast<uint32_t>(lua_tonumber(L, 1));
+    static auto* g_str_buf_ptr = reinterpret_cast<const char**>(
+        macho::resolve_local_symbol("__ZN3sgg8HashGuid13gStringBufferE"));
+    if (!g_str_buf_ptr || !*g_str_buf_ptr) {
+        g_lua.pushstring(L, "");
+        return 1;
+    }
+    g_lua.pushstring(L, &(*g_str_buf_ptr)[id]);
+    return 1;
+}
+
+int lua_data_load_package_overrides_set(lua_State* L) {
+    const uint32_t id = static_cast<uint32_t>(lua_tonumber(L, 1));
+    std::vector<uint32_t> overrides;
+    if (g_lua.type(L, 2) == LUA_TTABLE) {
+        const int tbl = g_lua.absindex(L, 2);
+        const int len = static_cast<int>(g_lua.rawlen ? g_lua.rawlen(L, tbl) : 0);
+        for (int i = 1; i <= len; ++i) {
+            g_lua.rawgeti(L, tbl, i);
+            if (g_lua.type(L, -1) == LUA_TNUMBER) {
+                overrides.push_back(static_cast<uint32_t>(lua_tonumber(L, -1)));
+            }
+            lua_pop(L, 1);
+        }
+    }
+    std::lock_guard<std::mutex> lock(g_redirect_mutex);
+    if (overrides.empty()) {
+        g_package_overrides.erase(id);
+    } else {
+        g_package_overrides[id] = std::move(overrides);
+    }
+    return 0;
+}
+
+int lua_data_load_package_overrides_get(lua_State* L) {
+    const uint32_t id = static_cast<uint32_t>(lua_tonumber(L, 1));
+    lua_newtable(L);
+    std::lock_guard<std::mutex> lock(g_redirect_mutex);
+    if (auto it = g_package_overrides.find(id); it != g_package_overrides.end()) {
+        int idx = 1;
+        for (uint32_t ov : it->second) {
+            push_lua_number(L, static_cast<double>(ov));
+            g_lua.rawseti(L, -2, idx++);
+        }
+    }
+    return 1;
+}
+
+int lua_data_register_sjson_file(lua_State* L) {
+    const char* raw = lua_tostring(L, 1);
+    if (!raw) {
+        g_lua.pushboolean(L, 0);
+        return 1;
+    }
+    const std::string norm = normalize_slashes(raw);
+    const std::string marker = "hell2modding-sjson/";
+    const auto pos = to_ascii_lower(norm).find(marker);
+    if (pos == std::string::npos) {
+        g_lua.pushboolean(L, 0);
+        return 1;
+    }
+    const std::string rel = "Game/" + norm.substr(pos + marker.size());
+    g_lua.pushboolean(L, register_redirect_entry(rel, norm) ? 1 : 0);
+    return 1;
+}
+
+int lua_data_register_content_directory(lua_State* L) {
+    const char* raw = lua_tostring(L, 1);
+    if (raw) {
+        scan_sjson_data_directory(normalize_slashes(raw));
+    }
+    return 0;
+}
+
+int lua_data_register_file_redirect(lua_State* L) {
+    const char* rel = lua_tostring(L, 1);
+    const char* abs = lua_tostring(L, 2);
+    g_lua.pushboolean(L, (rel && abs && register_redirect_entry(rel, abs)) ? 1 : 0);
+    return 1;
+}
+
+int lua_data_register_plugin_file(lua_State* L) {
+    const char* filename_raw = lua_tostring(L, 1);
+    const char* abs_raw = lua_tostring(L, 2);
+    if (!filename_raw || !abs_raw) {
+        g_lua.pushboolean(L, 0);
+        return 1;
+    }
+    const std::string fname = normalize_slashes(filename_raw);
+    const std::string abs = normalize_slashes(abs_raw);
+    const std::string lower = to_ascii_lower(fname);
+    bool ok = false;
+    if (ends_with_ci(lower, ".map_text")) {
+        ok = register_redirect_entry("Maps/" + fname, abs);
+    } else if (ends_with_ci(lower, ".thing_bin")) {
+        ok = register_redirect_entry("Maps/bin/" + fname, abs);
+    } else if (ends_with_ci(lower, ".bik") || ends_with_ci(lower, ".bik_atlas")) {
+        const bool is_720 = to_ascii_lower(abs).find("/720p/") != std::string::npos;
+        ok = register_redirect_entry(std::string(is_720 ? "Movies/720p/" : "Movies/1080p/") + fname, abs);
+    } else if (ends_with_ci(lower, ".fsb") || ends_with_ci(lower, ".txt")) {
+        ok = register_redirect_entry("Audio/Desktop/VO/" + fname, abs);
+    } else if (ends_with_ci(lower, ".pkg") || ends_with_ci(lower, ".pkg_manifest")) {
+        const bool is_720 = to_ascii_lower(abs).find("/720p/") != std::string::npos;
+        ok = register_redirect_entry(std::string(is_720 ? "Packages/720p/" : "Packages/1080p/") + fname, abs);
+    }
+    g_lua.pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+int lua_audio_load_bank(lua_State* L) {
+    const char* raw_path = lua_tostring(L, 1);
+    if (!raw_path) {
+        g_lua.pushboolean(L, 0);
+        return 1;
+    }
+    struct EastlStringView {
+        const char* data;
+        size_t size;
+    };
+    using LoadBankFn = void (*)(EastlStringView, uint8_t);
+    static auto load_bank = reinterpret_cast<LoadBankFn>(
+        macho::resolve_local_symbol("__ZN3sgg12AudioManager8LoadBankEN5eastl17basic_string_viewIcEENS_12PackageGroupE"));
+    if (!load_bank) {
+        g_lua.pushboolean(L, 0);
+        return 1;
+    }
+    const std::string resolved = resolve_mod_fs_path(raw_path);
+    const std::string stem = std::filesystem::path(resolved).stem().string();
+    set_pending_audio_bank_path(resolved);
+    load_bank(EastlStringView{stem.c_str(), stem.size()}, 2 /*PackageGroup::Base*/);
+    set_pending_audio_bank_path({});
+    g_lua.pushboolean(L, 1);
+    return 1;
 }
 
 int lua_mods_on_all_mods_loaded(lua_State* L) {
@@ -3579,10 +3908,26 @@ int lua_inputs_remove_on_key_pressed(lua_State* L) {
 
 struct PluginEntry {
     std::string guid;
+    std::string version = "0.0.0";
     std::filesystem::path folder;
     std::filesystem::path main_lua;
     std::vector<std::string> dependencies;
 };
+
+std::string parse_manifest_version(const std::filesystem::path& manifest_path) {
+    std::ifstream in(manifest_path);
+    if (!in) return "0.0.0";
+    std::stringstream ss;
+    ss << in.rdbuf();
+    const std::string content = ss.str();
+    const auto key = content.find("\"version_number\"");
+    if (key == std::string::npos) return "0.0.0";
+    const auto colon = content.find(':', key + 16);
+    if (colon == std::string::npos) return "0.0.0";
+    const auto q1 = content.find('"', colon + 1);
+    const auto q2 = q1 != std::string::npos ? content.find('"', q1 + 1) : std::string::npos;
+    return (q2 != std::string::npos && q2 > q1 + 1) ? content.substr(q1 + 1, q2 - q1 - 1) : "0.0.0";
+}
 
 std::vector<std::string> parse_dependencies_array(const std::string& content, size_t start_pos = 0, size_t end_pos = std::string::npos) {
     std::vector<std::string> deps;
@@ -3687,6 +4032,7 @@ std::vector<PluginEntry> discover_plugins_ordered(const ProfilePaths& paths) {
         if (!std::filesystem::is_regular_file(main_lua, ec)) continue;
         PluginEntry p;
         p.guid = entry.path().filename().string();
+        p.version = parse_manifest_version(entry.path() / "manifest.json");
         p.folder = entry.path();
         p.main_lua = main_lua;
 
@@ -3819,6 +4165,7 @@ void init_rom_for_state(lua_State* L) {
     set_cfunc(L, "plugins_data", lua_paths_plugins_data);
     set_cfunc(L, "config", lua_paths_config);
     set_cfunc(L, "Content", lua_paths_content);
+    set_cfunc(L, "GameInstall", lua_paths_game_install);
     g_lua.setfield(L, -2, "paths");
 
     lua_newtable(L);  // rom.log
@@ -3837,6 +4184,7 @@ void init_rom_for_state(lua_State* L) {
     set_cfunc(L, "exists", lua_path_exists);
     set_cfunc(L, "is_directory", lua_path_is_directory);
     set_cfunc(L, "is_file", lua_path_is_file);
+    set_cfunc(L, "copy_file", lua_path_copy_file);
     set_cfunc(L, "create_directory", lua_path_create_directory);
     set_cfunc(L, "get_files", lua_path_get_files);
     set_cfunc(L, "get_directories", lua_path_get_directories);
@@ -3853,7 +4201,19 @@ void init_rom_for_state(lua_State* L) {
 
     lua_newtable(L);  // rom.data
     set_cfunc(L, "on_sjson_read_as_string", lua_data_on_sjson_read_as_string);
+    set_cfunc(L, "get_hash_guid_from_string", lua_data_get_hash_guid_from_string);
+    set_cfunc(L, "get_string_from_hash_guid", lua_data_get_string_from_hash_guid);
+    set_cfunc(L, "load_package_overrides_set", lua_data_load_package_overrides_set);
+    set_cfunc(L, "load_package_overrides_get", lua_data_load_package_overrides_get);
+    set_cfunc(L, "register_sjson_file", lua_data_register_sjson_file);
+    set_cfunc(L, "register_content_directory", lua_data_register_content_directory);
+    set_cfunc(L, "register_file_redirect", lua_data_register_file_redirect);
+    set_cfunc(L, "register_plugin_file", lua_data_register_plugin_file);
     g_lua.setfield(L, -2, "data");
+
+    lua_newtable(L);  // rom.audio
+    set_cfunc(L, "load_bank", lua_audio_load_bank);
+    g_lua.setfield(L, -2, "audio");
 
     lua_newtable(L);  // rom.toml
     set_cfunc(L, "decode", lua_toml_decode);
@@ -4011,10 +4371,14 @@ void load_plugins_for_state(lua_State* L, LoadBufferFn orig_loadbufferx) {
         strip_utf8_bom(code);
 
         const auto data_dir = paths.plugins_data / plugin.guid;
+        const auto sjson_dir = data_dir / "Hell2Modding-SJSON";
         const auto cfg_dir = paths.config / plugin.guid;
         std::error_code ec;
         std::filesystem::create_directories(data_dir, ec);
+        std::filesystem::create_directories(sjson_dir, ec);
         std::filesystem::create_directories(cfg_dir, ec);
+        scan_sjson_data_directory(sjson_dir);
+        scan_plugin_content_directory(data_dir / "Content");
 
         const std::string chunk_name = "@" + plugin.main_lua.string();
         const int load_rc = orig_loadbufferx(L, code.data(), code.size(), chunk_name.c_str(), "t");
@@ -4035,10 +4399,14 @@ void load_plugins_for_state(lua_State* L, LoadBufferFn orig_loadbufferx) {
         lua_newtable(L);  // _PLUGIN
         g_lua.pushstring(L, plugin.guid.c_str());
         g_lua.setfield(L, -2, "guid");
+        g_lua.pushstring(L, plugin.version.c_str());
+        g_lua.setfield(L, -2, "version");
         g_lua.pushstring(L, plugin.folder.c_str());
         g_lua.setfield(L, -2, "plugins_mod_folder_path");
         g_lua.pushstring(L, data_dir.c_str());
         g_lua.setfield(L, -2, "plugins_data_mod_folder_path");
+        g_lua.pushstring(L, sjson_dir.c_str());
+        g_lua.setfield(L, -2, "sjson_data_path");
         g_lua.pushstring(L, cfg_dir.c_str());
         g_lua.setfield(L, -2, "config_mod_folder_path");
         g_lua.pushvalue(L, -1);
@@ -4507,6 +4875,126 @@ bool apply_sjson_hooks(const std::string& full_path, std::string& content, PCall
                 ran, full_path.c_str(), orig_size, content.size());
     }
     return modified;
+}
+
+bool resolve_registered_file_path(const char* base_path, const char* path_component, std::string& out_abs_path) {
+    std::lock_guard<std::mutex> lock(g_redirect_mutex);
+    if (!g_pending_audio_bank_path.empty() && path_component) {
+        const std::string stem = to_ascii_lower(std::filesystem::path(g_pending_audio_bank_path).stem().string());
+        const std::string comp = to_ascii_lower(path_component);
+        if (!stem.empty() && comp.find(stem) != std::string::npos) {
+            out_abs_path = g_pending_audio_bank_path;
+            return true;
+        }
+    }
+    if (!path_component || path_component[0] == '\0') {
+        return false;
+    }
+    const std::string comp_key = normalize_rel_key(path_component);
+    if (auto it = g_file_redirects.find(comp_key); it != g_file_redirects.end()) {
+        out_abs_path = it->second;
+        return true;
+    }
+    if (base_path && base_path[0] != '\0') {
+        std::string combined = normalize_sjson_path(base_path);
+        const auto pos = combined.find("/content/");
+        if (pos != std::string::npos) {
+            std::string rel = normalize_rel_key(combined.substr(pos + 9) + "/" + comp_key);
+            if (auto it = g_file_redirects.find(rel); it != g_file_redirects.end()) {
+                out_abs_path = it->second;
+                return true;
+            }
+        }
+    }
+    const auto slash = comp_key.rfind('/');
+    const std::string base = (slash != std::string::npos) ? comp_key.substr(slash + 1) : comp_key;
+    if (auto it = g_filename_redirects.find(base); it != g_filename_redirects.end()) {
+        out_abs_path = it->second;
+        return true;
+    }
+    return false;
+}
+
+bool get_package_overrides(uint32_t package_id, std::vector<uint32_t>& out_ids) {
+    std::lock_guard<std::mutex> lock(g_redirect_mutex);
+    auto it = g_package_overrides.find(package_id);
+    if (it == g_package_overrides.end()) {
+        return false;
+    }
+    out_ids = it->second;
+    return true;
+}
+
+void set_pending_audio_bank_path(std::string path) {
+    std::lock_guard<std::mutex> lock(g_redirect_mutex);
+    g_pending_audio_bank_path = std::move(path);
+}
+
+std::vector<std::string> collect_extra_content_dirs(const char* sub_dir) {
+    std::vector<std::string> out;
+    if (!sub_dir || sub_dir[0] == '\0') {
+        return out;
+    }
+    std::string norm_sub = normalize_slashes(sub_dir);
+    while (!norm_sub.empty() && norm_sub.front() == '/') norm_sub.erase(norm_sub.begin());
+    while (!norm_sub.empty() && norm_sub.back() == '/') norm_sub.pop_back();
+    if (norm_sub.empty()) {
+        return out;
+    }
+
+    const std::string lower_sub = to_ascii_lower(norm_sub);
+    bool is_game_sub = false;
+    std::string game_rest;
+    if (lower_sub == "game") {
+        is_game_sub = true;
+    } else if (lower_sub.rfind("game/", 0) == 0) {
+        is_game_sub = true;
+        game_rest = norm_sub.substr(5);
+    }
+
+    const ProfilePaths paths = resolve_profile_paths();
+    std::error_code ec;
+    if (!std::filesystem::is_directory(paths.plugins_data, ec)) {
+        return out;
+    }
+    for (const auto& entry : std::filesystem::directory_iterator(paths.plugins_data, ec)) {
+        if (!entry.is_directory(ec)) continue;
+        const auto content_candidate = entry.path() / "Content" / norm_sub;
+        if (std::filesystem::is_directory(content_candidate, ec)) {
+            out.push_back(content_candidate.string());
+        }
+        if (is_game_sub) {
+            const auto sjson_candidate = game_rest.empty()
+                                             ? (entry.path() / "Hell2Modding-SJSON")
+                                             : (entry.path() / "Hell2Modding-SJSON" / game_rest);
+            if (std::filesystem::is_directory(sjson_candidate, ec)) {
+                out.push_back(sjson_candidate.string());
+            }
+        }
+    }
+    return out;
+}
+
+void register_directory_files(const char* sub_dir, const std::string& abs_dir) {
+    if (!sub_dir || sub_dir[0] == '\0' || abs_dir.empty()) {
+        return;
+    }
+    std::string norm_sub = normalize_slashes(sub_dir);
+    while (!norm_sub.empty() && norm_sub.front() == '/') norm_sub.erase(norm_sub.begin());
+    while (!norm_sub.empty() && norm_sub.back() == '/') norm_sub.pop_back();
+
+    static const std::filesystem::path vanilla_content = resolve_content_dir();
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(abs_dir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        const std::string fname = entry.path().filename().string();
+        if (fname.empty() || fname[0] == '.') continue;
+        const std::string rel = norm_sub.empty() ? fname : (norm_sub + "/" + fname);
+        if (!vanilla_content.empty() && std::filesystem::is_regular_file(vanilla_content / rel, ec)) {
+            continue;
+        }
+        register_redirect_entry(rel, entry.path().string());
+    }
 }
 
 }  // namespace hell2modding::rom

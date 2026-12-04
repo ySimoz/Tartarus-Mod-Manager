@@ -1,6 +1,7 @@
 #include "lua_hooks.hpp"
 
 #include "dobby.h"
+#include "engine_buffers.hpp"
 #include "lovely_lib.h"
 #include "lua_api.hpp"
 #include "metal_hooks.hpp"
@@ -8,6 +9,7 @@
 #include "../mach_o/macho_scanner.hpp"
 #include "../rom/rom_env.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -41,14 +43,357 @@ struct ForgeFileStream {
     uint32_t pad;
 };
 using FileStreamOpenFn = bool (*)(void* pIO, uint32_t resourceDir, const char* fileName, uint32_t mode, ForgeFileStream* pOut);
+using FsAppendPathComponentFn = void (*)(const char* basePath, const char* pathComponent, char* output);
+using FsGetFilesWithExtensionFn = void (*)(uint32_t resourceDir, const char* subDir, const char* extension, void* outFiles);
+using LoadPackageFn = void (*)(void* self, uint32_t packageId, uint8_t group);
+using LuaAllocFn = void* (*)(void* ud, void* ptr, size_t osize, size_t nsize);
+using NewStateFn = lua_State* (*)(LuaAllocFn f, void* ud);
+using StringInternFn = uint32_t (*)(const char* input, size_t len);
+using HashLookupFn = uint32_t (*)(const char* input, size_t len);
+using SggHashFn = uint64_t (*)(const char* input, size_t len);
+using TextCopyFn = char* (*)(const char* src, size_t len);
+using FmodCleanupTrackFn = int (*)(void* track_node, void* playback_sys);
+using AudioManagerInitFn = void (*)(uint64_t a0, uint64_t a1, uint64_t a2);
 
 LoadBufferXFn g_orig_loadbufferx = nullptr;
 CloseFn g_orig_close = nullptr;
 GcFn g_orig_gc = nullptr;
 PCallKFn g_orig_pcallk = nullptr;
 FileStreamOpenFn g_orig_file_stream_open = nullptr;
+FsAppendPathComponentFn g_orig_fs_append_path = nullptr;
+FsGetFilesWithExtensionFn g_orig_fs_get_files_with_ext = nullptr;
+LoadPackageFn g_orig_load_package = nullptr;
+NewStateFn g_orig_newstate = nullptr;
+StringInternFn g_orig_string_intern = nullptr;
+HashLookupFn g_orig_hash_lookup = nullptr;
+TextCopyFn g_orig_copy_strings_buf = nullptr;
+TextCopyFn g_orig_cleanup_verbatim = nullptr;
+FmodCleanupTrackFn g_orig_fmod_cleanup_track = nullptr;
+AudioManagerInitFn g_orig_audio_manager_init = nullptr;
+int32_t* g_audio_memory_pool_size = nullptr;
+SggHashFn g_sgg_hash_fn = nullptr;
+uint32_t* g_sgg_buf_len = nullptr;
+uint32_t* g_sgg_item_count = nullptr;
+uint8_t* g_sgg_using_temp_buf = nullptr;
+uint64_t* g_sgg_strings_buf_len = nullptr;
+uint64_t* g_sgg_temp_strings_buf_len = nullptr;
+ExtendedHashGuidTable g_hash_guid_table;
+ExtendedTextBuffers g_text_buffers;
 std::atomic<const void*> g_file_stream_io_vtable{nullptr};
 LovelyPatcher* g_patcher = nullptr;
+
+thread_local bool g_capture_vanilla_enum_dir = false;
+thread_local std::string g_captured_vanilla_enum_dir;
+thread_local std::string g_fs_enum_override_dir;
+thread_local bool g_in_fs_enum_loop = false;
+std::mutex g_logged_dirs_mutex;
+std::unordered_set<std::string> g_logged_extra_dirs;
+
+void* system_lua_alloc(void* /*ud*/, void* ptr, size_t /*osize*/, size_t nsize) {
+    if (nsize == 0) {
+        std::free(ptr);
+        return nullptr;
+    }
+    return std::realloc(ptr, nsize);
+}
+
+lua_State* hook_lua_newstate(LuaAllocFn /*f*/, void* /*ud*/) {
+    return g_orig_newstate ? g_orig_newstate(system_lua_alloc, nullptr) : nullptr;
+}
+
+uint32_t hook_HashGuid_StringIntern(const char* input, size_t len) {
+    return g_hash_guid_table.intern(input, len, g_sgg_hash_fn, g_sgg_buf_len, g_sgg_item_count);
+}
+
+uint32_t hook_HashGuid_Lookup(const char* input, size_t len) {
+    return g_hash_guid_table.lookup(input, len, g_sgg_hash_fn);
+}
+
+uint64_t& active_text_cursor(bool& use_temp) {
+    use_temp = g_sgg_using_temp_buf && (*g_sgg_using_temp_buf != 0);
+    return use_temp ? *g_sgg_temp_strings_buf_len : *g_sgg_strings_buf_len;
+}
+
+char* hook_CopyToStringsBuffer(const char* src, size_t len) {
+    bool use_temp = false;
+    uint64_t& cursor = active_text_cursor(use_temp);
+    return g_text_buffers.copy_string(src, len, use_temp, cursor);
+}
+
+char* hook_CleanupAndCopyVerbatimString(const char* src, size_t len) {
+    bool use_temp = false;
+    uint64_t& cursor = active_text_cursor(use_temp);
+    return g_text_buffers.cleanup_and_copy_verbatim(src, len, use_temp, cursor);
+}
+
+void install_engine_buffer_hooks() {
+    auto* string_intern = macho::resolve_local_symbol("__ZN3sgg8HashGuid12StringInternEPKcm");
+    auto* hash_lookup = macho::resolve_local_symbol("__ZN3sgg8HashGuid6LookupEPKcm");
+    auto* sgg_hash = reinterpret_cast<SggHashFn>(macho::resolve_local_symbol("__ZN3sggL4HashEPKcm"));
+    auto** g_string_buf = reinterpret_cast<char**>(macho::resolve_local_symbol("__ZN3sgg8HashGuid13gStringBufferE"));
+    auto* s_initialized = reinterpret_cast<uint8_t*>(macho::resolve_local_symbol("__ZN3sggL12sInitializedE"));
+    auto* s_indices = reinterpret_cast<const uint32_t*>(macho::resolve_local_symbol("__ZN3sggL8sIndicesE"));
+    auto* s_hashes = reinterpret_cast<const uint64_t*>(macho::resolve_local_symbol("__ZN3sggL7sHashesE"));
+    auto* s_buf_len = reinterpret_cast<uint32_t*>(macho::resolve_local_symbol("__ZN3sggL10sBufferLenE"));
+    auto* s_item_count = reinterpret_cast<uint32_t*>(macho::resolve_local_symbol("__ZN3sggL10sItemCountE"));
+
+    if (!g_orig_string_intern && string_intern && hash_lookup && sgg_hash && g_string_buf &&
+        s_initialized && s_indices && s_hashes && s_buf_len && s_item_count) {
+        g_sgg_hash_fn = sgg_hash;
+        g_sgg_buf_len = s_buf_len;
+        g_sgg_item_count = s_item_count;
+
+        g_hash_guid_table.init();
+        uint32_t migrated = 0;
+        if (*s_initialized != 0) {
+            migrated = g_hash_guid_table.migrate_vanilla(*g_string_buf, *s_buf_len, s_indices, s_hashes, *s_item_count);
+            *g_string_buf = g_hash_guid_table.data();
+        } else {
+            *s_initialized = 1;
+            *g_string_buf = g_hash_guid_table.data();
+            *s_buf_len = 0;
+            *s_item_count = 0;
+            g_hash_guid_table.intern("", 0, g_sgg_hash_fn, g_sgg_buf_len, g_sgg_item_count);
+        }
+
+        const int si_rc = DobbyHook(
+            string_intern,
+            reinterpret_cast<void*>(hook_HashGuid_StringIntern),
+            reinterpret_cast<void**>(&g_orig_string_intern)
+        );
+        const int lk_rc = DobbyHook(
+            hash_lookup,
+            reinterpret_cast<void*>(hook_HashGuid_Lookup),
+            reinterpret_cast<void**>(&g_orig_hash_lookup)
+        );
+        if (si_rc == 0 && lk_rc == 0) {
+            log_fmt("Hooked sgg::HashGuid (capacity=%u, buffer=64MB, migrated=%u)",
+                    ExtendedHashGuidTable::kCapacity, migrated);
+        } else {
+            log_fmt("warning: DobbyHook(HashGuid) failed (si=%d, lk=%d)", si_rc, lk_rc);
+        }
+    }
+
+    auto* copy_strings = macho::resolve_local_symbol("__ZN3sggL19CopyToStringsBufferEPKcm");
+    auto* cleanup_verbatim = macho::resolve_local_symbol("__ZN3sggL28CleanupAndCopyVerbatimStringEPKcm");
+    auto* using_temp = reinterpret_cast<uint8_t*>(macho::resolve_local_symbol("__ZN3sgg16sUsingTempBufferE"));
+    auto* strings_len = reinterpret_cast<uint64_t*>(macho::resolve_local_symbol("__ZN3sggL17sStringsBufferLenE"));
+    auto* temp_len = reinterpret_cast<uint64_t*>(macho::resolve_local_symbol("__ZN3sggL21sTempStringsBufferLenE"));
+
+    if (!g_orig_copy_strings_buf && copy_strings && cleanup_verbatim &&
+        using_temp && strings_len && temp_len) {
+        g_sgg_using_temp_buf = using_temp;
+        g_sgg_strings_buf_len = strings_len;
+        g_sgg_temp_strings_buf_len = temp_len;
+
+        g_text_buffers.init();
+        const int cp_rc = DobbyHook(
+            copy_strings,
+            reinterpret_cast<void*>(hook_CopyToStringsBuffer),
+            reinterpret_cast<void**>(&g_orig_copy_strings_buf)
+        );
+        const int cl_rc = DobbyHook(
+            cleanup_verbatim,
+            reinterpret_cast<void*>(hook_CleanupAndCopyVerbatimString),
+            reinterpret_cast<void**>(&g_orig_cleanup_verbatim)
+        );
+        if (cp_rc == 0 && cl_rc == 0) {
+            log_fmt("Hooked TextData string buffers (main=56MB, temp=2MB)");
+        } else {
+            log_fmt("warning: DobbyHook(TextData) failed (cp=%d, cl=%d)", cp_rc, cl_rc);
+        }
+    }
+}
+
+int hook_fmod_cleanup_track(void* track_node, void* playback_sys) {
+    if (!track_node) {
+        return 0;  // FMOD_OK: guard NULL+0x50 dereference during EventInstance rollback
+    }
+    return g_orig_fmod_cleanup_track ? g_orig_fmod_cleanup_track(track_node, playback_sys) : 0;
+}
+
+void hook_AudioManager_Initialize(uint64_t a0, uint64_t a1, uint64_t a2) {
+    if (g_audio_memory_pool_size && *g_audio_memory_pool_size > 0) {
+        const int32_t prev = *g_audio_memory_pool_size;
+        *g_audio_memory_pool_size = 0;
+        log_fmt("AudioManager::Initialize: disabled fixed FMOD pool (%d bytes / %d MB) -> system allocator",
+                prev, prev / (1024 * 1024));
+    }
+    if (g_orig_audio_manager_init) {
+        g_orig_audio_manager_init(a0, a1, a2);
+    }
+}
+
+void install_fmod_crash_guard() {
+    if (!g_orig_audio_manager_init) {
+        auto* audio_init = macho::resolve_local_symbol(
+            "__ZN3sgg12AudioManager10InitializeE17ResourceDirectoryS1_b");
+        auto* pool_size = reinterpret_cast<int32_t*>(
+            macho::resolve_local_symbol("__ZN3sgg12AudioManager15sMemoryPoolSizeE"));
+        if (audio_init && pool_size) {
+            g_audio_memory_pool_size = pool_size;
+            const int init_rc = DobbyHook(
+                audio_init,
+                reinterpret_cast<void*>(hook_AudioManager_Initialize),
+                reinterpret_cast<void**>(&g_orig_audio_manager_init)
+            );
+            if (init_rc == 0 && g_orig_audio_manager_init) {
+                log_fmt("Hooked AudioManager::Initialize=%p (FMOD system allocator)", audio_init);
+            } else {
+                log_fmt("warning: DobbyHook(AudioManager::Initialize) failed (rc=%d)", init_rc);
+            }
+        } else {
+            log_fmt("warning: AudioManager::Initialize or sMemoryPoolSize symbol not found");
+        }
+    }
+
+    if (g_orig_fmod_cleanup_track) {
+        return;
+    }
+    const auto fmod_img = macho::get_image_info_by_suffix("libfmodstudio.dylib");
+    if (!fmod_img.text_start || fmod_img.text_size == 0) {
+        log_fmt("warning: libfmodstudio.dylib image not found; FMOD cleanup guard skipped");
+        return;
+    }
+    constexpr std::string_view kTrackCleanupSig =
+        "f6 57 bd a9 f4 4f 01 a9 fd 7b 02 a9 fd 83 00 91 "
+        "f4 03 01 aa f3 03 00 aa 15 40 01 91 a8 02 40 f9 "
+        "1f 01 15 eb 60 01 00 54";
+    const uint8_t* match = macho::find_pattern(fmod_img.text_start, fmod_img.text_size, kTrackCleanupSig);
+    if (!match) {
+        log_fmt("warning: libfmodstudio.dylib cleanup track pattern not found");
+        return;
+    }
+    const int rc = DobbyHook(
+        const_cast<uint8_t*>(match),
+        reinterpret_cast<void*>(hook_fmod_cleanup_track),
+        reinterpret_cast<void**>(&g_orig_fmod_cleanup_track)
+    );
+    if (rc == 0 && g_orig_fmod_cleanup_track) {
+        log_fmt("Hooked libfmodstudio.dylib cleanup track guard=%p", match);
+    } else {
+        log_fmt("warning: DobbyHook(libfmodstudio cleanup track) failed (rc=%d)", rc);
+    }
+}
+
+void hook_fsAppendPathComponent(const char* basePath, const char* pathComponent, char* output) {
+    if (g_capture_vanilla_enum_dir) {
+        g_capture_vanilla_enum_dir = false;
+        g_in_fs_enum_loop = true;
+        if (g_orig_fs_append_path) {
+            g_orig_fs_append_path(basePath, pathComponent, output);
+        }
+        g_captured_vanilla_enum_dir = output ? output : "";
+        return;
+    }
+    if (output && !g_fs_enum_override_dir.empty()) {
+        std::snprintf(output, 512, "%s", g_fs_enum_override_dir.c_str());
+        g_fs_enum_override_dir.clear();
+        g_in_fs_enum_loop = true;
+        return;
+    }
+    if (g_in_fs_enum_loop) {
+        if (g_orig_fs_append_path) {
+            g_orig_fs_append_path(basePath, pathComponent, output);
+        }
+        return;
+    }
+    std::string redirected;
+    if (output && rom::resolve_registered_file_path(basePath, pathComponent, redirected)) {
+        std::snprintf(output, 512, "%s", redirected.c_str());
+        return;
+    }
+    if (g_orig_fs_append_path) {
+        g_orig_fs_append_path(basePath, pathComponent, output);
+    }
+}
+
+void hook_fsGetFilesWithExtension(uint32_t resourceDir, const char* subDir, const char* extension, void* outFiles) {
+    if (!g_orig_fs_get_files_with_ext) {
+        return;
+    }
+
+    thread_local bool in_extra_enum = false;
+    if (in_extra_enum) {
+        g_orig_fs_get_files_with_ext(resourceDir, subDir, extension, outFiles);
+        return;
+    }
+
+    in_extra_enum = true;
+    struct Guard {
+        bool& flag;
+        ~Guard() {
+            flag = false;
+            g_capture_vanilla_enum_dir = false;
+            g_captured_vanilla_enum_dir.clear();
+            g_fs_enum_override_dir.clear();
+            g_in_fs_enum_loop = false;
+        }
+    } guard{in_extra_enum};
+
+    g_capture_vanilla_enum_dir = true;
+    g_captured_vanilla_enum_dir.clear();
+    g_in_fs_enum_loop = false;
+    g_orig_fs_get_files_with_ext(resourceDir, subDir, extension, outFiles);
+    g_capture_vanilla_enum_dir = false;
+    g_in_fs_enum_loop = false;
+
+    if (g_captured_vanilla_enum_dir.empty()) {
+        return;
+    }
+
+    std::string norm = g_captured_vanilla_enum_dir;
+    std::replace(norm.begin(), norm.end(), '\\', '/');
+    std::string lower;
+    lower.reserve(norm.size());
+    for (unsigned char ch : norm) {
+        lower.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    const auto pos = lower.find("/content/");
+    if (pos == std::string::npos) {
+        return;
+    }
+    std::string content_rel_sub = norm.substr(pos + 9);
+    while (!content_rel_sub.empty() && content_rel_sub.front() == '/') {
+        content_rel_sub.erase(content_rel_sub.begin());
+    }
+    while (!content_rel_sub.empty() && content_rel_sub.back() == '/') {
+        content_rel_sub.pop_back();
+    }
+    if (content_rel_sub.empty()) {
+        return;
+    }
+
+    const auto extra_dirs = rom::collect_extra_content_dirs(content_rel_sub.c_str());
+    for (const auto& extra_dir : extra_dirs) {
+        {
+            std::lock_guard<std::mutex> lock(g_logged_dirs_mutex);
+            if (g_logged_extra_dirs.insert(content_rel_sub + "|" + extra_dir).second) {
+                log_fmt("Mounted extra content dir: %s -> %s",
+                        content_rel_sub.c_str(), extra_dir.c_str());
+            }
+        }
+        rom::register_directory_files(content_rel_sub.c_str(), extra_dir);
+        g_fs_enum_override_dir = extra_dir;
+        g_in_fs_enum_loop = false;
+        g_orig_fs_get_files_with_ext(resourceDir, subDir, extension, outFiles);
+        g_fs_enum_override_dir.clear();
+        g_in_fs_enum_loop = false;
+    }
+}
+
+void hook_LoadPackage(void* self, uint32_t packageId, uint8_t group) {
+    std::vector<uint32_t> overrides;
+    if (g_orig_load_package && rom::get_package_overrides(packageId, overrides)) {
+        for (uint32_t ov : overrides) {
+            g_orig_load_package(self, ov, group);
+        }
+        return;
+    }
+    if (g_orig_load_package) {
+        g_orig_load_package(self, packageId, group);
+    }
+}
 
 bool ends_with_ci(const char* str, const char* suffix) {
     if (!str || !suffix) return false;
@@ -453,6 +798,63 @@ bool install_lua_hooks() {
     } else {
         log_fmt("FileStreamOpen local symbol not present; SJSON C++ hook skipped");
     }
+
+    if (!g_orig_newstate) {
+        if (void* ns_sym = macho::resolve_symbol("lua_newstate")) {
+            const int ns_rc = DobbyHook(
+                ns_sym,
+                reinterpret_cast<void*>(hook_lua_newstate),
+                reinterpret_cast<void**>(&g_orig_newstate)
+            );
+            if (ns_rc == 0 && g_orig_newstate) {
+                log_fmt("Hooked lua_newstate=%p (system allocator)", ns_sym);
+            }
+        }
+    }
+
+    if (!g_orig_fs_append_path) {
+        if (void* fs_append = macho::resolve_local_symbol("_fsAppendPathComponent")) {
+            const int append_rc = DobbyHook(
+                fs_append,
+                reinterpret_cast<void*>(hook_fsAppendPathComponent),
+                reinterpret_cast<void**>(&g_orig_fs_append_path)
+            );
+            if (append_rc == 0 && g_orig_fs_append_path) {
+                log_fmt("Hooked fsAppendPathComponent=%p", fs_append);
+            }
+        }
+    }
+
+    if (!g_orig_fs_get_files_with_ext) {
+        if (void* fs_enum = macho::resolve_local_symbol(
+                "__Z23fsGetFilesWithExtension17ResourceDirectoryPKcS1_RN5eastl6vectorINS2_12basic_stringIcNS2_15allocator_forgeEEES5_EE")) {
+            const int enum_rc = DobbyHook(
+                fs_enum,
+                reinterpret_cast<void*>(hook_fsGetFilesWithExtension),
+                reinterpret_cast<void**>(&g_orig_fs_get_files_with_ext)
+            );
+            if (enum_rc == 0 && g_orig_fs_get_files_with_ext) {
+                log_fmt("Hooked fsGetFilesWithExtension=%p", fs_enum);
+            }
+        }
+    }
+
+    if (!g_orig_load_package) {
+        if (void* load_pkg = macho::resolve_local_symbol(
+                "__ZN3sgg16GameAssetManager11LoadPackageENS_8HashGuidENS_12PackageGroupE")) {
+            const int pkg_rc = DobbyHook(
+                load_pkg,
+                reinterpret_cast<void*>(hook_LoadPackage),
+                reinterpret_cast<void**>(&g_orig_load_package)
+            );
+            if (pkg_rc == 0 && g_orig_load_package) {
+                log_fmt("Hooked GameAssetManager::LoadPackage=%p", load_pkg);
+            }
+        }
+    }
+
+    install_engine_buffer_hooks();
+    install_fmod_crash_guard();
 
     return true;
 }

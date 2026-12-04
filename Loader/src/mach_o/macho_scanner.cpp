@@ -57,25 +57,47 @@ std::optional<std::vector<PatternByte>> parse_pattern(std::string_view pattern) 
 
 }  // namespace
 
-ImageInfo get_main_image_info() {
+ImageInfo build_image_info(uint32_t index, const mach_header_64* header, const char* path) {
     ImageInfo info;
+    info.header = header;
+    info.slide = _dyld_get_image_vmaddr_slide(index);
+    info.path = path;
+
+    // getsegmentdata already returns a slide-adjusted runtime pointer on macOS.
+    unsigned long text_size = 0;
+    info.text_start = getsegmentdata(info.header, "__TEXT", &text_size);
+    info.text_size = static_cast<size_t>(text_size);
+    return info;
+}
+
+ImageInfo get_main_image_info() {
     const uint32_t count = _dyld_image_count();
     for (uint32_t i = 0; i < count; ++i) {
         const mach_header* raw_header = _dyld_get_image_header(i);
         if (!raw_header || raw_header->magic != MH_MAGIC_64 || raw_header->filetype != MH_EXECUTE) {
             continue;
         }
-        info.header = reinterpret_cast<const mach_header_64*>(raw_header);
-        info.slide = _dyld_get_image_vmaddr_slide(i);
-        info.path = _dyld_get_image_name(i);
-
-        // getsegmentdata already returns a slide-adjusted runtime pointer on macOS.
-        unsigned long text_size = 0;
-        info.text_start = getsegmentdata(info.header, "__TEXT", &text_size);
-        info.text_size = static_cast<size_t>(text_size);
-        return info;
+        return build_image_info(i, reinterpret_cast<const mach_header_64*>(raw_header), _dyld_get_image_name(i));
     }
-    return info;
+    return {};
+}
+
+ImageInfo get_image_info_by_suffix(std::string_view suffix) {
+    if (suffix.empty()) {
+        return {};
+    }
+    const uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; ++i) {
+        const mach_header* raw_header = _dyld_get_image_header(i);
+        const char* path = _dyld_get_image_name(i);
+        if (!raw_header || raw_header->magic != MH_MAGIC_64 || !path) {
+            continue;
+        }
+        if (std::string_view(path).ends_with(suffix)) {
+            return build_image_info(i, reinterpret_cast<const mach_header_64*>(raw_header), path);
+        }
+    }
+    return {};
 }
 
 void* resolve_symbol(const char* name) {
