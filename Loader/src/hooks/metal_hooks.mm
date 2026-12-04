@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <system_error>
@@ -425,7 +426,13 @@ void ensure_imgui_context_locked() {
     g_imgui_ctx = ImGui::CreateContext();
     ImGui::SetCurrentContext(g_imgui_ctx);
     ImGuiIO& io = ImGui::GetIO();
-    io.IniFilename = nullptr;  // Avoid polluting game working directory.
+    // Store ImGui layout in Tartarus profile config to avoid polluting game working directory.
+    static std::string s_ini_path;
+    const std::filesystem::path ini_path = rom::resolve_profile_paths().config / "tartarus_imgui.ini";
+    std::error_code ini_ec;
+    std::filesystem::create_directories(ini_path.parent_path(), ini_ec);
+    s_ini_path = ini_path.string();
+    io.IniFilename = s_ini_path.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     static const char* kFontCandidates[] = {
         "/System/Library/Fonts/HelveticaNeue.ttc",

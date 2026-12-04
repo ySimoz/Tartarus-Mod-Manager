@@ -1,4 +1,5 @@
 #include "rom_env.hpp"
+#include "overlay_layout.hpp"
 
 #include "../hooks/lua_api.hpp"
 #include "../hooks/metal_hooks.hpp"
@@ -77,9 +78,14 @@ struct AllModsLoadedHook {
     int plugin_ref = -1;
 };
 
+struct MenuBarCallback {
+    int ref = -1;
+    std::string owner;
+};
+
 struct StateCallbacks {
     std::vector<int> imgui_refs;
-    std::vector<int> menu_bar_refs;
+    std::vector<MenuBarCallback> menu_bar_callbacks;
     std::vector<int> always_draw_refs;
     std::vector<SjsonHook> sjson_hooks;
     std::vector<AllModsLoadedHook> all_mods_loaded_hooks;
@@ -115,6 +121,23 @@ thread_local int g_style_var_depth = 0;
 thread_local int g_item_width_depth = 0;
 thread_local int g_disabled_depth = 0;
 thread_local ImGuiID g_hotkey_capture_id = 0;
+thread_local bool g_in_overlay_imgui_pass = false;
+thread_local bool g_next_win_pos_set = false;
+thread_local bool g_next_win_size_set = false;
+std::vector<std::string> g_tracked_overlay_windows;
+std::string g_focus_window_requested;
+bool g_arrange_windows_requested = false;
+
+size_t track_overlay_window(const char* name) {
+    const std::string key = name ? name : "";
+    for (size_t i = 0; i < g_tracked_overlay_windows.size(); ++i) {
+        if (g_tracked_overlay_windows[i] == key) {
+            return i;
+        }
+    }
+    g_tracked_overlay_windows.push_back(key);
+    return g_tracked_overlay_windows.size() - 1;
+}
 
 std::string normalize_slashes(std::string s) {
     std::replace(s.begin(), s.end(), '\\', '/');
@@ -1837,8 +1860,55 @@ int register_gui_callback(lua_State* L, std::vector<int> StateCallbacks::*member
     return 0;
 }
 
+std::string resolve_callback_plugin_guid(lua_State* L, int fn_idx) {
+    const int saved_top = g_lua.gettop(L);
+    const int abs_fn = g_lua.absindex ? g_lua.absindex(L, fn_idx) : fn_idx;
+
+    g_lua.getglobal(L, "debug");
+    if (g_lua.type(L, -1) == LUA_TTABLE) {
+        g_lua.getfield(L, -1, "getinfo");
+        if (g_lua.type(L, -1) == LUA_TFUNCTION) {
+            g_lua.pushvalue(L, abs_fn);
+            g_lua.pushstring(L, "S");
+            if (lua_pcall(L, 2, 1, 0) == LUA_OK && g_lua.type(L, -1) == LUA_TTABLE) {
+                g_lua.getfield(L, -1, "source");
+                if (const char* src = lua_tostring(L, -1)) {
+                    const std::string guid = extract_plugin_guid_from_source(src);
+                    if (!guid.empty()) {
+                        g_lua.settop(L, saved_top);
+                        return guid;
+                    }
+                }
+            }
+        }
+    }
+    g_lua.settop(L, saved_top);
+
+    g_lua.getglobal(L, "_PLUGIN");
+    if (g_lua.type(L, -1) == LUA_TTABLE) {
+        g_lua.getfield(L, -1, "guid");
+        if (const char* guid = lua_tostring(L, -1); guid && guid[0] != '\0') {
+            std::string result(guid);
+            g_lua.settop(L, saved_top);
+            return result;
+        }
+    }
+    g_lua.settop(L, saved_top);
+    return "Other";
+}
+
 int lua_gui_add_imgui(lua_State* L) { return register_gui_callback(L, &StateCallbacks::imgui_refs); }
-int lua_gui_add_to_menu_bar(lua_State* L) { return register_gui_callback(L, &StateCallbacks::menu_bar_refs); }
+int lua_gui_add_to_menu_bar(lua_State* L) {
+    if (g_lua.type(L, 1) != LUA_TFUNCTION) {
+        return 0;
+    }
+    std::string owner = resolve_callback_plugin_guid(L, 1);
+    g_lua.pushvalue(L, 1);
+    const int ref = g_lua.ref(L, LUA_REGISTRYINDEX);
+    std::lock_guard<std::mutex> lock(g_state_mutex);
+    g_state_callbacks[L].menu_bar_callbacks.push_back(MenuBarCallback{ref, std::move(owner)});
+    return 0;
+}
 int lua_gui_add_always_draw_imgui(lua_State* L) { return register_gui_callback(L, &StateCallbacks::always_draw_refs); }
 
 int lua_gui_is_open(lua_State* L) {
@@ -1932,8 +2002,45 @@ int lua_imgui_Begin(lua_State* L) {
     const int flags_idx = has_p_open ? 3 : 2;
     const ImGuiWindowFlags flags = (g_lua.gettop(L) >= flags_idx && g_lua.type(L, flags_idx) == LUA_TNUMBER)
         ? static_cast<ImGuiWindowFlags>(lua_tointeger(L, flags_idx))
-        : (has_p_open ? ImGuiWindowFlags_None : ImGuiWindowFlags_AlwaysAutoResize);
+        : ImGuiWindowFlags_None;
+
+    if (g_in_overlay_imgui_pass && g_begin_depth == 0) {
+        const size_t slot = track_overlay_window(name);
+        const ImVec2 disp = ImGui::GetIO().DisplaySize;
+        const OverlayWindowRect rect = compute_overlay_window_rect(slot, disp.x, disp.y);
+
+        if (g_arrange_windows_requested || !g_next_win_pos_set) {
+            ImGui::SetNextWindowPos(
+                ImVec2(rect.x, rect.y),
+                g_arrange_windows_requested ? ImGuiCond_Always : ImGuiCond_FirstUseEver
+            );
+        }
+        if (g_arrange_windows_requested ||
+            (!g_next_win_size_set && (flags & ImGuiWindowFlags_AlwaysAutoResize) == 0)) {
+            ImGui::SetNextWindowSize(
+                ImVec2(rect.w, rect.h),
+                g_arrange_windows_requested ? ImGuiCond_Always : ImGuiCond_FirstUseEver
+            );
+            if (!g_arrange_windows_requested) {
+                ImGui::SetNextWindowSizeConstraints(
+                    ImVec2(240.0f, 100.0f),
+                    ImVec2(rect.viewport_max_w, rect.viewport_max_h)
+                );
+            }
+        }
+        if (g_arrange_windows_requested) {
+            ImGui::SetNextWindowCollapsed(false, ImGuiCond_Always);
+        }
+        if (!g_focus_window_requested.empty() && g_focus_window_requested == name) {
+            ImGui::SetNextWindowCollapsed(false, ImGuiCond_Always);
+            ImGui::SetNextWindowFocus();
+            g_focus_window_requested.clear();
+        }
+    }
+
     const bool shown = ImGui::Begin(name, has_p_open ? &p_open : nullptr, flags);
+    g_next_win_pos_set = false;
+    g_next_win_size_set = false;
     ++g_begin_depth;
     g_lua.pushboolean(L, shown ? 1 : 0);
     if (has_p_open) {
@@ -2897,6 +3004,7 @@ int lua_imgui_SetNextWindowSize(lua_State* L) {
         const float h = static_cast<float>(lua_tonumber(L, 2));
         const ImGuiCond cond = g_lua.gettop(L) >= 3 ? static_cast<ImGuiCond>(lua_tointeger(L, 3)) : 0;
         ImGui::SetNextWindowSize(ImVec2(w, h), cond);
+        g_next_win_size_set = true;
     }
     return 0;
 }
@@ -2909,6 +3017,7 @@ int lua_imgui_SetNextWindowPos(lua_State* L) {
         const float px = g_lua.gettop(L) >= 4 ? static_cast<float>(lua_tonumber(L, 4)) : 0.0f;
         const float py = g_lua.gettop(L) >= 5 ? static_cast<float>(lua_tonumber(L, 5)) : 0.0f;
         ImGui::SetNextWindowPos(ImVec2(x, y), cond, ImVec2(px, py));
+        g_next_win_pos_set = true;
     }
     return 0;
 }
@@ -3623,10 +3732,13 @@ std::vector<PluginEntry> discover_plugins_ordered(const ProfilePaths& paths) {
     return ordered;
 }
 
-void invoke_ref_list(lua_State* L, const std::vector<int>& refs, const char* label) {
+void invoke_ref_list(lua_State* L, const std::vector<int>& refs, const char* label, bool isolate_imgui_id = false) {
     for (int fn_ref : refs) {
         const int saved_top = g_lua.gettop(L);
         begin_imgui_frame_tracking();
+        if (isolate_imgui_id) {
+            ImGui::PushID(fn_ref);
+        }
         g_lua.rawgeti(L, LUA_REGISTRYINDEX, fn_ref);
         if (g_lua.type(L, -1) == LUA_TFUNCTION) {
             if (lua_pcall(L, 0, 0, 0) != LUA_OK) {
@@ -3644,6 +3756,9 @@ void invoke_ref_list(lua_State* L, const std::vector<int>& refs, const char* lab
             }
         }
         end_imgui_frame_tracking();
+        if (isolate_imgui_id) {
+            ImGui::PopID();
+        }
         g_lua.settop(L, saved_top);
     }
 }
@@ -4057,7 +4172,9 @@ void cleanup_state(lua_State* L) {
                 }
             };
             collect(it->second.imgui_refs);
-            collect(it->second.menu_bar_refs);
+            for (const auto& cb : it->second.menu_bar_callbacks) {
+                if (cb.ref >= 0) refs_to_unref.push_back(cb.ref);
+            }
             collect(it->second.always_draw_refs);
             for (const auto& hook : it->second.sjson_hooks) {
                 if (hook.callback_ref >= 0) refs_to_unref.push_back(hook.callback_ref);
@@ -4072,6 +4189,9 @@ void cleanup_state(lua_State* L) {
             g_state_callbacks.erase(it);
         }
     }
+    g_tracked_overlay_windows.clear();
+    g_focus_window_requested.clear();
+    g_arrange_windows_requested = false;
     if (L && g_lua.unref && g_lua.has_full_api()) {
         for (int ref : refs_to_unref) {
             g_lua.unref(L, LUA_REGISTRYINDEX, ref);
@@ -4081,6 +4201,8 @@ void cleanup_state(lua_State* L) {
 
 void begin_imgui_frame_tracking() {
     g_in_imgui_frame = true;
+    g_next_win_pos_set = false;
+    g_next_win_size_set = false;
     g_begin_depth = 0;
     g_child_depth = 0;
     g_menu_depth = 0;
@@ -4178,7 +4300,7 @@ void run_gui_callbacks(lua_State* L, bool overlay_open) {
     }
 
     std::vector<int> always_refs;
-    std::vector<int> menu_refs;
+    std::vector<MenuBarCallback> menu_callbacks;
     std::vector<int> imgui_refs;
     {
         std::lock_guard<std::mutex> lock(g_state_mutex);
@@ -4188,7 +4310,7 @@ void run_gui_callbacks(lua_State* L, bool overlay_open) {
         }
         always_refs = it->second.always_draw_refs;
         if (overlay_open) {
-            menu_refs = it->second.menu_bar_refs;
+            menu_callbacks = it->second.menu_bar_callbacks;
             imgui_refs = it->second.imgui_refs;
         }
     }
@@ -4199,13 +4321,56 @@ void run_gui_callbacks(lua_State* L, bool overlay_open) {
         if (ImGui::BeginMainMenuBar()) {
             ImGui::TextUnformatted("Tartarus");
             ImGui::Separator();
-            invoke_ref_list(L, menu_refs, "rom.gui.menu_bar");
+            if (!menu_callbacks.empty() && ImGui::BeginMenu("Mods")) {
+                std::vector<std::string> owners;
+                for (const auto& cb : menu_callbacks) {
+                    if (std::find(owners.begin(), owners.end(), cb.owner) == owners.end()) {
+                        owners.push_back(cb.owner);
+                    }
+                }
+                for (const auto& owner : owners) {
+                    std::vector<int> owner_refs;
+                    for (const auto& cb : menu_callbacks) {
+                        if (cb.owner == owner) {
+                            owner_refs.push_back(cb.ref);
+                        }
+                    }
+                    ImGui::PushID(owner.c_str());
+                    if (ImGui::BeginMenu(owner.c_str())) {
+                        invoke_ref_list(L, owner_refs, "rom.gui.menu_bar", true);
+                        ImGui::EndMenu();
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::EndMenu();
+            }
+            if (!g_tracked_overlay_windows.empty() && ImGui::BeginMenu("Windows")) {
+                for (size_t i = 0; i < g_tracked_overlay_windows.size(); ++i) {
+                    const std::string& win_name = g_tracked_overlay_windows[i];
+                    ImGui::PushID(static_cast<int>(i));
+                    if (ImGui::MenuItem(overlay_window_display_label(win_name).c_str())) {
+                        g_focus_window_requested = win_name;
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem("Arrange Windows")) {
+                    g_arrange_windows_requested = true;
+                }
+                ImGui::EndMenu();
+            }
             hooks::draw_theme_menu();
-            ImGui::SameLine(ImGui::GetWindowWidth() - 180.0f);
-            ImGui::TextDisabled("F1 / Cmd+M: Close");
+            const float hint_x = ImGui::GetWindowWidth() - 180.0f;
+            if (hint_x > ImGui::GetCursorPosX() + 12.0f) {
+                ImGui::SameLine(hint_x);
+                ImGui::TextDisabled("F1 / Cmd+M: Close");
+            }
             ImGui::EndMainMenuBar();
         }
+        g_in_overlay_imgui_pass = true;
         invoke_ref_list(L, imgui_refs, "rom.gui.imgui");
+        g_in_overlay_imgui_pass = false;
+        g_arrange_windows_requested = false;
     }
 }
 
