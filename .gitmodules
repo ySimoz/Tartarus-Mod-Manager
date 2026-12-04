@@ -1,0 +1,6 @@
+[submodule "Loader/third_party/dobby"]
+	path = Loader/third_party/dobby
+	url = https://github.com/jmpews/Dobby.git
+[submodule "Loader/third_party/imgui"]
+	path = Loader/third_party/imgui
+	url = https://github.com/ocornut/imgui.git

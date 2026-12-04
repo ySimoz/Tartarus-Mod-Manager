@@ -1,0 +1,1237 @@
+import AppKit
+import XCTest
+@testable import TartarusManager
+
+final class TartarusManagerTests: XCTestCase {
+    func testParseLibraryFoldersVDF() {
+        let sampleVDF = """
+        "libraryfolders"
+        {
+            "0"
+            {
+                "path"		"/Users/test/Library/Application Support/Steam"
+                "label"		""
+            }
+            "1"
+            {
+                "path"		"/Volumes/SSD\\\\Games/SteamLibrary"
+            }
+        }
+        """
+
+        let paths = GameDetector.parseLibraryFoldersVDF(sampleVDF)
+        XCTAssertEqual(paths.map(\.path), [
+            "/Users/test/Library/Application Support/Steam",
+            "/Volumes/SSD\\Games/SteamLibrary",
+        ])
+    }
+
+    func testResolveDependenciesTopologicalOrderAndCycles() {
+        let loaderPkg = makePackage(owner: "Hell2Modding", name: "Hell2Modding", version: "1.0.125", deps: [])
+        let chalkOld = ThunderstoreVersion(
+            uuid4: UUID().uuidString, name: "Chalk", fullName: "SGG_Modding-Chalk-1.0.0", versionNumber: "1.0.0",
+            description: "Old", downloadURL: "https://example.com/chalk-1.0.0.zip", downloads: 100, fileSize: 1024,
+            icon: "", dependencies: [], websiteURL: "", dateCreated: "2025-01-01T00:00:00Z"
+        )
+        let chalkLatest = ThunderstoreVersion(
+            uuid4: UUID().uuidString, name: "Chalk", fullName: "SGG_Modding-Chalk-2.1.2", versionNumber: "2.1.2",
+            description: "Latest", downloadURL: "https://example.com/chalk-2.1.2.zip", downloads: 100, fileSize: 1024,
+            icon: "", dependencies: [], websiteURL: "", dateCreated: "2026-01-01T00:00:00Z"
+        )
+        let basePkg = ThunderstorePackage(
+            uuid4: UUID().uuidString, name: "Chalk", fullName: "SGG_Modding-Chalk", owner: "SGG_Modding",
+            packageURL: "https://thunderstore.io/c/hades-ii/p/SGG_Modding/Chalk/", ratingScore: 1, categories: [],
+            isDeprecated: false, isPinned: false, dateUpdated: "2026-01-01T00:00:00Z",
+            versions: [chalkLatest, chalkOld]
+        )
+        let midPkg = makePackage(
+            owner: "SGG_Modding",
+            name: "ModUtil",
+            version: "4.0.1",
+            deps: ["SGG_Modding-Chalk-1.0.0", "Hell2Modding-Hell2Modding-1.0.125"]
+        )
+        let topPkg = makePackage(
+            owner: "Author",
+            name: "Cool-Mod",
+            version: "1.2.0",
+            deps: ["SGG_Modding-ModUtil-4.0.1", "SGG_Modding-Chalk-2.1.2"]
+        )
+        let cycleA = makePackage(owner: "Test", name: "CycleA", version: "1.0.0", deps: ["Test-CycleB-1.0.0"])
+        let cycleB = makePackage(owner: "Test", name: "CycleB", version: "1.0.0", deps: ["Test-CycleA-1.0.0"])
+
+        let catalog = [loaderPkg, basePkg, midPkg, topPkg, cycleA, cycleB]
+        let plan = ThunderstoreAPI.resolveDependencies(for: topPkg, catalog: catalog)
+
+        XCTAssertEqual(plan.map(\.package.fullName), [
+            "SGG_Modding-Chalk",
+            "SGG_Modding-ModUtil",
+            "Author-Cool-Mod",
+        ])
+        XCTAssertEqual(plan.first?.version.versionNumber, "2.1.2")
+
+        let cyclePlan = ThunderstoreAPI.resolveDependencies(for: cycleA, catalog: catalog)
+        XCTAssertEqual(Set(cyclePlan.map(\.package.fullName)), ["Test-CycleA", "Test-CycleB"])
+    }
+
+    func testProfileManagerLifecycleAndToggle() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("tartarus-tests-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let manager = ProfileManager(baseDirectory: tempRoot)
+        let initial = try await manager.loadProfiles()
+        XCTAssertEqual(initial.count, 1)
+        XCTAssertEqual(initial[0].name, "Default")
+
+        let defaultDir = try await manager.profileDirectory(for: initial[0].id)
+        for sub in ["plugins", "plugins_disabled", "plugins_data", "config"] {
+            XCTAssertTrue(fm.fileExists(atPath: defaultDir.appendingPathComponent(sub).path))
+        }
+
+        // Create a real zip archive with a Thunderstore manifest.json, plugins/main.lua, and plugins_data/*.pkg.
+        let stagingDir = tempRoot.appendingPathComponent("staging", isDirectory: true)
+        let stagingPlugins = stagingDir.appendingPathComponent("plugins", isDirectory: true)
+        let stagingData = stagingDir.appendingPathComponent("plugins_data", isDirectory: true)
+        try fm.createDirectory(at: stagingPlugins, withIntermediateDirectories: true)
+        try fm.createDirectory(at: stagingData, withIntermediateDirectories: true)
+        let manifestJSON = """
+        {"name": "TestMod", "author": "Tester", "version_number": "1.0.0", "description": "Demo", "dependencies": []}
+        """
+        try manifestJSON.write(to: stagingDir.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        try "print('hello')".write(to: stagingPlugins.appendingPathComponent("main.lua"), atomically: true, encoding: .utf8)
+        try Data("PKG".utf8).write(to: stagingData.appendingPathComponent("Tester-TestMod.pkg"))
+
+        let zipURL = tempRoot.appendingPathComponent("TestMod.zip")
+        let zipResult = try SystemCommand.run("/usr/bin/ditto", arguments: ["-c", "-k", stagingDir.path, zipURL.path])
+        XCTAssertEqual(zipResult.exitCode, 0)
+
+        let afterInstall = try await manager.installZip(zipURL, into: initial[0].id, metadata: nil)
+        XCTAssertEqual(afterInstall.mods.count, 1)
+        XCTAssertEqual(afterInstall.mods[0].id, "Tester-TestMod")
+        XCTAssertTrue(fm.fileExists(atPath: defaultDir.appendingPathComponent("plugins/Tester-TestMod/main.lua").path))
+        XCTAssertTrue(fm.fileExists(atPath: defaultDir.appendingPathComponent("plugins_data/Tester-TestMod/Tester-TestMod.pkg").path))
+
+        let afterDisable = try await manager.setModEnabled("Tester-TestMod", enabled: false, in: initial[0].id)
+        XCTAssertFalse(afterDisable.mods[0].isEnabled)
+        XCTAssertFalse(fm.fileExists(atPath: defaultDir.appendingPathComponent("plugins/Tester-TestMod").path))
+        XCTAssertTrue(fm.fileExists(atPath: defaultDir.appendingPathComponent("plugins_disabled/Tester-TestMod").path))
+
+        let afterEnable = try await manager.setModEnabled("Tester-TestMod", enabled: true, in: initial[0].id)
+        XCTAssertTrue(afterEnable.mods[0].isEnabled)
+        XCTAssertTrue(fm.fileExists(atPath: defaultDir.appendingPathComponent("plugins/Tester-TestMod").path))
+
+        let second = try await manager.createProfile(name: "Speedrun")
+        let allProfiles = try await manager.loadProfiles()
+        XCTAssertEqual(allProfiles.count, 2)
+
+        try await manager.deleteProfile(id: second.id)
+        let remaining = try await manager.loadProfiles()
+        XCTAssertEqual(remaining.count, 1)
+    }
+
+    func testRenameProfilePreservesModsAndUpdatesDirectory() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("tartarus-rename-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let manager = ProfileManager(baseDirectory: tempRoot)
+        let initial = try await manager.loadProfiles()
+        let defaultID = initial[0].id
+        let defaultDir = try await manager.profileDirectory(for: defaultID)
+
+        let markerMod = defaultDir.appendingPathComponent("plugins/MarkerMod", isDirectory: true)
+        try fm.createDirectory(at: markerMod, withIntermediateDirectories: true)
+        try "return 1".write(to: markerMod.appendingPathComponent("main.lua"), atomically: true, encoding: .utf8)
+
+        let renamed = try await manager.renameProfile(id: defaultID, to: "Speedrun")
+        XCTAssertEqual(renamed.name, "Speedrun")
+        let renamedDir = try await manager.profileDirectory(for: defaultID)
+        XCTAssertEqual(renamedDir.lastPathComponent, "Speedrun")
+        XCTAssertTrue(fm.fileExists(atPath: renamedDir.appendingPathComponent("plugins/MarkerMod/main.lua").path))
+
+        let reloaded = try await manager.loadProfiles()
+        XCTAssertEqual(reloaded.map(\.name), ["Speedrun"])
+
+        let lowercased = try await manager.renameProfile(id: defaultID, to: "speedrun")
+        XCTAssertEqual(lowercased.name, "speedrun")
+        let lowerDir = try await manager.profileDirectory(for: defaultID)
+        XCTAssertEqual(lowerDir.lastPathComponent, "speedrun")
+        XCTAssertTrue(fm.fileExists(atPath: lowerDir.appendingPathComponent("plugins/MarkerMod/main.lua").path))
+
+        do {
+            _ = try await manager.renameProfile(id: defaultID, to: "   ")
+            XCTFail("Expected invalidProfileName error")
+        } catch let error as ProfileManagerError {
+            guard case .invalidProfileName = error else {
+                return XCTFail("Unexpected ProfileManagerError: \(error)")
+            }
+        }
+    }
+
+    func testProfileDirectoriesAndNonActiveDeletion() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("tartarus-dirs-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let manager = ProfileManager(baseDirectory: tempRoot)
+        let initial = try await manager.loadProfiles()
+        let defaultProfile = try XCTUnwrap(initial.first)
+        let speedrunProfile = try await manager.createProfile(name: "Speedrun")
+
+        let dirs = try await manager.profileDirectories()
+        XCTAssertEqual(dirs.count, 2)
+        XCTAssertEqual(dirs[defaultProfile.id]?.lastPathComponent, "Default")
+        XCTAssertEqual(dirs[speedrunProfile.id]?.lastPathComponent, "Speedrun")
+
+        try await manager.deleteProfile(id: defaultProfile.id)
+        let remainingDirs = try await manager.profileDirectories()
+        XCTAssertEqual(remainingDirs.count, 1)
+        XCTAssertNil(remainingDirs[defaultProfile.id])
+        XCTAssertEqual(remainingDirs[speedrunProfile.id]?.lastPathComponent, "Speedrun")
+
+        do {
+            try await manager.deleteProfile(id: speedrunProfile.id)
+            XCTFail("Expected cannotDeleteLastProfile error")
+        } catch let error as ProfileManagerError {
+            guard case .cannotDeleteLastProfile = error else {
+                return XCTFail("Unexpected ProfileManagerError: \(error)")
+            }
+        }
+    }
+
+    func testBOMManifestConfigPreservationAndConservativeSubdirUnwrap() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("tartarus-bom-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let manager = ProfileManager(baseDirectory: tempRoot)
+        let initial = try await manager.loadProfiles()
+        let defaultDir = try await manager.profileDirectory(for: initial[0].id)
+
+        // Pre-seed a user-customized config file that reinstalls must preserve.
+        let userConfig = defaultDir.appendingPathComponent("config/ModCfg.toml")
+        try "user_value = true\n".write(to: userConfig, atomically: true, encoding: .utf8)
+
+        let staging = tempRoot.appendingPathComponent("staging", isDirectory: true)
+        let scriptsSubdir = staging.appendingPathComponent("plugins/scripts", isDirectory: true)
+        let cfgDir = staging.appendingPathComponent("config", isDirectory: true)
+        try fm.createDirectory(at: scriptsSubdir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: cfgDir, withIntermediateDirectories: true)
+
+        // Write BOM-prefixed manifest.json.
+        let manifestBody = Data("{\"name\":\"CfgMod\",\"author\":\"Dev\",\"version_number\":\"1.0.0\",\"dependencies\":[]}".utf8)
+        var bomManifest = Data([0xEF, 0xBB, 0xBF])
+        bomManifest.append(manifestBody)
+        try bomManifest.write(to: staging.appendingPathComponent("manifest.json"))
+
+        try "return 1".write(to: scriptsSubdir.appendingPathComponent("helper.lua"), atomically: true, encoding: .utf8)
+        try "default_value = true\n".write(to: cfgDir.appendingPathComponent("ModCfg.toml"), atomically: true, encoding: .utf8)
+        try "new_cfg = 42\n".write(to: cfgDir.appendingPathComponent("ExtraCfg.toml"), atomically: true, encoding: .utf8)
+
+        let zipURL = tempRoot.appendingPathComponent("CfgMod.zip")
+        let zipResult = try SystemCommand.run("/usr/bin/ditto", arguments: ["-c", "-k", staging.path, zipURL.path])
+        XCTAssertEqual(zipResult.exitCode, 0)
+
+        let installed = try await manager.installZip(zipURL, into: initial[0].id, metadata: nil)
+        XCTAssertEqual(installed.mods.first?.id, "Dev-CfgMod")
+        XCTAssertTrue(fm.fileExists(atPath: defaultDir.appendingPathComponent("plugins/Dev-CfgMod/scripts/helper.lua").path))
+        XCTAssertEqual(try String(contentsOf: userConfig, encoding: .utf8), "user_value = true\n")
+        XCTAssertEqual(try String(contentsOf: defaultDir.appendingPathComponent("config/ExtraCfg.toml"), encoding: .utf8), "new_cfg = 42\n")
+    }
+
+    func testLegacyAppSupportMigration() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("tartarus-mig-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+
+        let legacyDir = base.appendingPathComponent("OlympusManager/Profiles/Default", isDirectory: true)
+        try fm.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+        try "marker".write(to: legacyDir.appendingPathComponent("marker.txt"), atomically: true, encoding: .utf8)
+
+        SystemCommand.migrateLegacyAppSupportIfNeeded(in: base)
+        XCTAssertFalse(fm.fileExists(atPath: base.appendingPathComponent("OlympusManager").path))
+        XCTAssertTrue(fm.fileExists(atPath: base.appendingPathComponent("TartarusManager/Profiles/Default/marker.txt").path))
+
+        // Second migration when legacy reappears should be a no-op because TartarusManager exists.
+        try fm.createDirectory(at: base.appendingPathComponent("OlympusManager"), withIntermediateDirectories: true)
+        SystemCommand.migrateLegacyAppSupportIfNeeded(in: base)
+        XCTAssertTrue(fm.fileExists(atPath: base.appendingPathComponent("OlympusManager").path))
+    }
+
+    func testSteamLaunchWrapperAndLocalConfigDetection() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("tartarus-steam-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let wrapperURL = try GameLauncher.ensureSteamWrapperScript(in: tempRoot)
+        XCTAssertTrue(fm.isExecutableFile(atPath: wrapperURL.path))
+
+        let fakeDylib = tempRoot.appendingPathComponent("libHell2Modding.dylib")
+        try Data("stub".utf8).write(to: fakeDylib)
+
+        let profileDir = tempRoot.appendingPathComponent("Profiles/Speedrun", isDirectory: true)
+        let logURL = tempRoot.appendingPathComponent("Logs/loader.log")
+        let mockGame = tempRoot.appendingPathComponent("mock-game.sh")
+        let mockScript = """
+        #!/bin/sh
+        echo "PROFILE=${HELL2MODDING_PROFILE_DIR:-}"
+        echo "LOG=${HELL2MODDING_LOG_FILE:-}"
+        echo "PID_EXISTS=$([ -f "\(tempRoot.path)/steam-game.pid" ] && echo yes || echo no)"
+        """
+        try mockScript.write(to: mockGame, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: mockGame.path)
+
+        try GameLauncher.writeSteamLaunchState(
+            modded: true,
+            dylibURL: fakeDylib,
+            profileDirectory: profileDir,
+            loaderLogURL: logURL,
+            in: tempRoot
+        )
+
+        let moddedRun = try SystemCommand.run(wrapperURL.path, arguments: [mockGame.path])
+        XCTAssertEqual(moddedRun.exitCode, 0)
+        XCTAssertTrue(moddedRun.stdout.contains("PROFILE=\(profileDir.path)"))
+        XCTAssertTrue(moddedRun.stdout.contains("LOG=\(logURL.path)"))
+        XCTAssertTrue(moddedRun.stdout.contains("PID_EXISTS=yes"))
+        XCTAssertFalse(fm.fileExists(atPath: GameLauncher.steamStateURL(in: tempRoot).path))
+
+        // Second run without rewriting state must fall back cleanly to vanilla.
+        let vanillaRun = try SystemCommand.run(wrapperURL.path, arguments: [mockGame.path])
+        XCTAssertEqual(vanillaRun.exitCode, 0)
+        XCTAssertTrue(vanillaRun.stdout.contains("PROFILE=\n"))
+        XCTAssertTrue(vanillaRun.stdout.contains("LOG=\n"))
+
+        let configuredVDF = """
+        "UserLocalConfigStore"
+        {
+            "Software"
+            {
+                "Valve"
+                {
+                    "Steam"
+                    {
+                        "apps"
+                        {
+                            "1145350"
+                            {
+                                "LaunchOptions"		"\\"/Users/test/Library/Application Support/TartarusManager/steam-launch.sh\\" %command%"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        """
+        XCTAssertTrue(GameLauncher.localConfigContainsWrapper(configuredVDF))
+
+        let missingOptionVDF = """
+        "UserLocalConfigStore"
+        {
+            "apps"
+            {
+                "1145350"
+                {
+                    "OverlayAppEnable"		"1"
+                }
+            }
+        }
+        """
+        XCTAssertFalse(GameLauncher.localConfigContainsWrapper(missingOptionVDF))
+
+        let wrongAppVDF = """
+        "UserLocalConfigStore"
+        {
+            "apps"
+            {
+                "1030300"
+                {
+                    "LaunchOptions"		"\\"/Users/test/Library/Application Support/TartarusManager/steam-launch.sh\\" %command%"
+                }
+                "1145350"
+                {
+                    "OverlayAppEnable"		"1"
+                }
+            }
+        }
+        """
+        XCTAssertFalse(GameLauncher.localConfigContainsWrapper(wrongAppVDF))
+    }
+
+    func testMissingDependenciesAndDependentsDetection() {
+        let now = Date()
+        let chalk = InstalledMod(
+            id: "SGG_Modding-Chalk", name: "Chalk", owner: "SGG_Modding", version: "2.1.2",
+            description: "", isEnabled: true,
+            dependencies: ["Hell2Modding-Hell2Modding-1.0.26"],
+            installedAt: now, source: .thunderstore
+        )
+        let sjsonDisabled = InstalledMod(
+            id: "SGG_Modding-SJSON", name: "SJSON", owner: "SGG_Modding", version: "1.0.3",
+            description: "", isEnabled: false,
+            dependencies: ["Hell2Modding-Hell2Modding-1.0.22"],
+            installedAt: now, source: .thunderstore
+        )
+        let demonDaemon = InstalledMod(
+            id: "SGG_Modding-DemonDaemon", name: "DemonDaemon", owner: "SGG_Modding", version: "1.1.1",
+            description: "", isEnabled: true,
+            dependencies: [
+                "SGG_Modding-ReLoad-1.0.1",
+                "SGG_Modding-SJSON-1.0.0",
+                "SGG_Modding-Chalk-2.0.0",
+                "Hell2Modding-Hell2Modding-1.0.26",
+            ],
+            installedAt: now, source: .thunderstore
+        )
+        let damageMeter = InstalledMod(
+            id: "Jowday-DamageMeter", name: "DamageMeter", owner: "Jowday", version: "2.9.16",
+            description: "", isEnabled: true,
+            dependencies: ["SGG_Modding-SJSON-1.0.0", "SGG_Modding-Chalk-2.0.2"],
+            installedAt: now, source: .thunderstore
+        )
+        let disabledModWithMissingDep = InstalledMod(
+            id: "Test-DisabledMod", name: "DisabledMod", owner: "Test", version: "1.0.0",
+            description: "", isEnabled: false,
+            dependencies: ["Author-NonExistent-1.0.0", "SGG_Modding-Chalk-2.0.0"],
+            installedAt: now, source: .thunderstore
+        )
+
+        let profile = ModProfile(
+            id: UUID(),
+            name: "Default",
+            createdAt: now,
+            mods: [chalk, sjsonDisabled, demonDaemon, damageMeter, disabledModWithMissingDep]
+        )
+
+        let issues = profile.missingDependencies()
+        XCTAssertEqual(issues, [
+            MissingDependencyIssue(dependencyID: "SGG_Modding-ReLoad", isInstalledButDisabled: false, requiredBy: ["DemonDaemon"]),
+            MissingDependencyIssue(dependencyID: "SGG_Modding-SJSON", isInstalledButDisabled: true, requiredBy: ["DamageMeter", "DemonDaemon"]),
+        ])
+
+        let chalkDependents = profile.enabledDependents(of: "SGG_Modding-Chalk")
+        XCTAssertEqual(chalkDependents.map(\.id), ["Jowday-DamageMeter", "SGG_Modding-DemonDaemon"])
+    }
+
+    @MainActor
+    func testThunderstoreSearchInputFieldStylingAndFocusResign() throws {
+        let field = ThunderstoreSearchInputField(frame: NSRect(x: 0, y: 0, width: 260, height: 18))
+        XCTAssertEqual(field.focusRingType, .none)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 60),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView?.addSubview(field)
+
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        XCTAssertEqual(editor.insertionPointColor, TartarusTheme.nsAccent)
+        XCTAssertEqual(
+            editor.selectedTextAttributes[.backgroundColor] as? NSColor,
+            TartarusTheme.nsAccentSelection
+        )
+
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        XCTAssertNil(field.currentEditor())
+    }
+
+    func testMarkdownParserBlocksAndHTMLCleanup() {
+        let markdown = """
+        <!-- hidden comment
+        still hidden -->
+        # Mod Title
+
+        <h2>HTML Subtitle</h2>
+
+        [![Badge](https://img.shields.io/badge/v1-green)](https://thunderstore.io) ![Preview](https://example.com/preview.png) ![Bad](javascript:alert(1))
+
+        <img src="https://example.com/banner.png" alt="Banner" /> ![Local](file:///etc/passwd)
+
+        Visit <a href="https://example.com/docs">the docs</a> and <strong>read carefully</strong>.
+
+        > Important note
+
+        ---
+
+        - First item
+          - Nested item
+        - [x] Done task
+        - [ ] Open task
+        1. Ordered step
+
+        ```lua
+        # comment inside code
+            local x = 1
+        ```
+
+        | Name | Status | Count |
+        | :--- | :---: | ---: |
+        | Chalk | Ready | 42 |
+
+        <details>
+        <summary>Changelog</summary>
+
+        - Fixed bug
+
+        </details>
+        """
+
+        let blocks = MarkdownParser.parse(markdown)
+
+        XCTAssertEqual(blocks, [
+            .heading(level: 1, text: "Mod Title"),
+            .heading(level: 2, text: "HTML Subtitle"),
+            .imageRow([
+                MarkdownImage(
+                    url: URL(string: "https://img.shields.io/badge/v1-green")!,
+                    alt: "Badge",
+                    linkURL: URL(string: "https://thunderstore.io")!
+                ),
+                MarkdownImage(
+                    url: URL(string: "https://example.com/preview.png")!,
+                    alt: "Preview",
+                    linkURL: nil
+                ),
+            ]),
+            .imageRow([
+                MarkdownImage(
+                    url: URL(string: "https://example.com/banner.png")!,
+                    alt: "Banner",
+                    linkURL: nil
+                ),
+            ]),
+            .paragraph("Visit [the docs](https://example.com/docs) and **read carefully**."),
+            .blockquote("Important note"),
+            .horizontalRule,
+            .list([
+                MarkdownListItem(level: 0, marker: .bullet, text: "First item"),
+                MarkdownListItem(level: 1, marker: .bullet, text: "Nested item"),
+                MarkdownListItem(level: 0, marker: .task(checked: true), text: "Done task"),
+                MarkdownListItem(level: 0, marker: .task(checked: false), text: "Open task"),
+                MarkdownListItem(level: 0, marker: .ordered(1), text: "Ordered step"),
+            ]),
+            .codeBlock(language: "lua", code: "# comment inside code\n    local x = 1"),
+            .table(
+                headers: ["Name", "Status", "Count"],
+                alignments: [.leading, .center, .trailing],
+                rows: [["Chalk", "Ready", "42"]]
+            ),
+            .details(
+                summary: "Changelog",
+                blocks: [
+                    .list([MarkdownListItem(level: 0, marker: .bullet, text: "Fixed bug")]),
+                ]
+            ),
+        ])
+    }
+
+    @MainActor
+    func testSessionImageCacheHitSkipsNetwork() async {
+        let cache = SessionImageCache(session: URLSession(configuration: .ephemeral))
+        let url = URL(string: "https://cache-test.invalid/icon.png")!
+        let sampleImage = NSImage(size: NSSize(width: 1, height: 1))
+
+        XCTAssertNil(cache.cachedImage(for: url))
+        cache.store(sampleImage, for: url, cost: 4)
+
+        XCTAssertTrue(cache.cachedImage(for: url) === sampleImage)
+        let loaded = await cache.loadImage(for: url)
+        XCTAssertTrue(loaded === sampleImage)
+
+        cache.removeAll()
+        XCTAssertNil(cache.cachedImage(for: url))
+    }
+
+    func testZipCentralDirectoryParsingAndWindowsBinaryDetection() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("tartarus-compat-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        XCTAssertEqual(ModCompatibilityInspector.immediateClassification(for: "Hell2Modding-Hell2Modding"), .nativeProvided)
+        XCTAssertEqual(ModCompatibilityInspector.immediateClassification(for: "ebkr-r2modman"), .managerNotNeeded)
+        XCTAssertNil(ModCompatibilityInspector.immediateClassification(for: "Author-PureLua"))
+
+        // Clean Lua-only zip
+        let luaStage = tempRoot.appendingPathComponent("lua_stage/plugins", isDirectory: true)
+        try fm.createDirectory(at: luaStage, withIntermediateDirectories: true)
+        try "{\"name\":\"PureLua\",\"author\":\"Author\",\"version_number\":\"1.0.0\",\"dependencies\":[]}"
+            .write(to: tempRoot.appendingPathComponent("lua_stage/manifest.json"), atomically: true, encoding: .utf8)
+        try "return 1".write(to: luaStage.appendingPathComponent("main.lua"), atomically: true, encoding: .utf8)
+        let luaZip = tempRoot.appendingPathComponent("PureLua.zip")
+        let luaZipRes = try SystemCommand.run("/usr/bin/ditto", arguments: ["-c", "-k", tempRoot.appendingPathComponent("lua_stage").path, luaZip.path])
+        XCTAssertEqual(luaZipRes.exitCode, 0)
+
+        let luaTail = try Data(contentsOf: luaZip)
+        let luaEntries = try XCTUnwrap(ModCompatibilityInspector.parseZipCentralDirectoryEntries(from: luaTail))
+        XCTAssertEqual(ModCompatibilityInspector.classify(filePaths: luaEntries), .compatible)
+
+        // Windows DLL zip
+        let dllStage = tempRoot.appendingPathComponent("dll_stage/plugins", isDirectory: true)
+        try fm.createDirectory(at: dllStage, withIntermediateDirectories: true)
+        try "{\"name\":\"NativeMod\",\"author\":\"Author\",\"version_number\":\"1.0.0\",\"dependencies\":[]}"
+            .write(to: tempRoot.appendingPathComponent("dll_stage/manifest.json"), atomically: true, encoding: .utf8)
+        try "return 1".write(to: dllStage.appendingPathComponent("main.lua"), atomically: true, encoding: .utf8)
+        try Data("MZ".utf8).write(to: dllStage.appendingPathComponent("helper.dll"))
+        let dllZip = tempRoot.appendingPathComponent("NativeMod.zip")
+        let dllZipRes = try SystemCommand.run("/usr/bin/ditto", arguments: ["-c", "-k", tempRoot.appendingPathComponent("dll_stage").path, dllZip.path])
+        XCTAssertEqual(dllZipRes.exitCode, 0)
+
+        let dllTail = try Data(contentsOf: dllZip)
+        let dllEntries = try XCTUnwrap(ModCompatibilityInspector.parseZipCentralDirectoryEntries(from: dllTail))
+        let dllCompat = ModCompatibilityInspector.classify(filePaths: dllEntries)
+        guard case let .incompatibleWindows(files) = dllCompat else {
+            return XCTFail("Expected incompatibleWindows, got \(dllCompat)")
+        }
+        XCTAssertTrue(files.contains { $0.hasSuffix("helper.dll") })
+
+        // Install DLL zip via ProfileManager and check recorded windowsBinaries
+        let manager = ProfileManager(baseDirectory: tempRoot.appendingPathComponent("manager", isDirectory: true))
+        let profiles = try await manager.loadProfiles()
+        let installedProfile = try await manager.installZip(dllZip, into: profiles[0].id, metadata: nil)
+        let installedMod = try XCTUnwrap(installedProfile.mods.first)
+        XCTAssertTrue(installedMod.detectedWindowsBinaries.contains { $0.hasSuffix("helper.dll") })
+
+        // Legacy JSON without windowsBinaries decodes cleanly
+        let legacyJSON = """
+        {"id":"Author-OldMod","name":"OldMod","owner":"Author","version":"1.0.0","description":"","isEnabled":true,"dependencies":[],"installedAt":"2026-01-01T00:00:00Z","source":"thunderstore"}
+        """
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let legacyDecoded = try decoder.decode(InstalledMod.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(legacyDecoded.detectedWindowsBinaries, [])
+    }
+
+    func testLogEntrySeverityClassification() {
+        XCTAssertEqual(
+            LogEntry(stream: .loader, message: "[Hell2Modding] Plugin runtime error (zerp-BoonOverflowFix): ...").severity,
+            .error
+        )
+        XCTAssertEqual(
+            LogEntry(stream: .loader, message: "[Hell2Modding] [Lua:ERROR] boom").severity,
+            .error
+        )
+        XCTAssertEqual(
+            LogEntry(stream: .loader, message: "[Hell2Modding] on_all_mods_loaded callback error: nil").severity,
+            .error
+        )
+        XCTAssertEqual(
+            LogEntry(stream: .stderr, message: "dyld failure").severity,
+            .error
+        )
+        XCTAssertEqual(
+            LogEntry(stream: .loader, message: "[Hell2Modding] [Lua:WARN] something").severity,
+            .warning
+        )
+        XCTAssertEqual(
+            LogEntry(stream: .loader, message: "[Hell2Modding] Loaded plugin: zerp-DreamDiveTweaks").severity,
+            .normal
+        )
+        XCTAssertEqual(
+            LogEntry(stream: .stderr, message: "[Hell2Modding] Loaded plugin: zerp-DreamDiveTweaks").severity,
+            .normal
+        )
+        XCTAssertEqual(
+            LogEntry(stream: .stderr, message: "[Hell2Modding] [Lua:ERROR] boom").severity,
+            .error
+        )
+        XCTAssertEqual(
+            LogEntry(stream: .stderr, message: "[Hell2Modding] [Lua:WARN] something").severity,
+            .warning
+        )
+        XCTAssertEqual(
+            LogEntry(stream: .stderr, message: "Setting breakpad minidump AppID = 1145350").severity,
+            .normal
+        )
+        XCTAssertEqual(
+            LogEntry(stream: .stderr, message: "SteamInternal_SetMinidumpSteamID: Caching Steam ID: 76561198000000000").severity,
+            .normal
+        )
+        XCTAssertTrue(
+            GameLauncher.shouldIgnorePipeLine("[Hell2Modding] Loaded plugin: Foo", stream: .stderr, tailingLoaderLog: true)
+        )
+        XCTAssertFalse(
+            GameLauncher.shouldIgnorePipeLine("[Hell2Modding] Loaded plugin: Foo", stream: .stderr, tailingLoaderLog: false)
+        )
+        XCTAssertFalse(
+            GameLauncher.shouldIgnorePipeLine("dyld failure", stream: .stderr, tailingLoaderLog: true)
+        )
+    }
+
+    @MainActor
+    func testPerformanceCachesAndErrorCountTracking() throws {
+        let v1 = ThunderstoreVersion(
+            uuid4: UUID().uuidString, name: "Demo", fullName: "Owner-Demo-1.0.0", versionNumber: "1.0.0",
+            description: "First", downloadURL: "https://example.com/1.zip", downloads: 120, fileSize: 100,
+            icon: "", dependencies: [], websiteURL: "", dateCreated: "2026-01-01T00:00:00Z"
+        )
+        let v2 = ThunderstoreVersion(
+            uuid4: UUID().uuidString, name: "Demo", fullName: "Owner-Demo-1.1.0", versionNumber: "1.1.0",
+            description: "Second", downloadURL: "https://example.com/2.zip", downloads: 80, fileSize: 100,
+            icon: "", dependencies: [], websiteURL: "", dateCreated: "2026-01-02T00:00:00Z"
+        )
+        let pkg = ThunderstorePackage(
+            uuid4: UUID().uuidString, name: "Demo", fullName: "Owner-Demo", owner: "Owner",
+            packageURL: "https://thunderstore.io/c/hades-ii/p/Owner/Demo/", ratingScore: 5,
+            categories: ["Mods"], isDeprecated: false, isPinned: false,
+            dateUpdated: "2026-01-02T00:00:00Z", versions: [v2, v1]
+        )
+        XCTAssertEqual(pkg.totalDownloads, 200)
+
+        let encoded = try JSONEncoder().encode(pkg)
+        let decoded = try JSONDecoder().decode(ThunderstorePackage.self, from: encoded)
+        XCTAssertEqual(decoded.totalDownloads, 200)
+
+        let mdCache = MarkdownRenderCache.shared
+        mdCache.removeAll()
+        let sampleMD = "# Heading\n\nSome **bold** text.\n\n- One\n- Two"
+        let firstBlocks = mdCache.blocks(for: sampleMD)
+        let cachedBlocks = mdCache.blocks(for: sampleMD)
+        XCTAssertEqual(firstBlocks, MarkdownParser.parse(sampleMD))
+        XCTAssertEqual(cachedBlocks, firstBlocks)
+
+        let store = AppStore()
+        XCTAssertEqual(store.errorLogCount, 0)
+        store.appendLog(LogEntry(stream: .loader, message: "[Hell2Modding] Loaded plugin"))
+        store.appendLog(LogEntry(stream: .loader, message: "[Hell2Modding] [Lua:WARN] minor"))
+        store.appendLog(LogEntry(stream: .loader, message: "[Hell2Modding] Plugin runtime error (test): boom"))
+        store.appendLog(LogEntry(stream: .stderr, message: "dyld error"))
+        XCTAssertEqual(store.errorLogCount, 2)
+
+        for idx in 0..<2_000 {
+            store.appendLog(LogEntry(stream: .stdout, message: "line \(idx)"))
+        }
+        XCTAssertEqual(store.logs.count, 2_000)
+        XCTAssertEqual(store.errorLogCount, 0)
+
+        store.appendLog(LogEntry(stream: .stderr, message: "late error"))
+        XCTAssertEqual(store.errorLogCount, 1)
+        store.clearLogs()
+        XCTAssertEqual(store.errorLogCount, 0)
+    }
+
+    func testModVersionComparison() {
+        XCTAssertTrue(ModUpdate.isNewerVersion("1.2.0", than: "1.1.9"))
+        XCTAssertTrue(ModUpdate.isNewerVersion("1.10.0", than: "1.2.0"))
+        XCTAssertTrue(ModUpdate.isNewerVersion("2.0.0", than: "1.9.9"))
+        XCTAssertFalse(ModUpdate.isNewerVersion("1.0.0", than: "2.0.0"))
+        XCTAssertFalse(ModUpdate.isNewerVersion("1.2.0", than: "1.2.0"))
+
+        XCTAssertFalse(ModUpdate.isNewerVersion("v1.2.0", than: "1.2.0"))
+        XCTAssertTrue(ModUpdate.isNewerVersion("v1.2.1", than: "1.2.0"))
+
+        XCTAssertFalse(ModUpdate.isNewerVersion("1.2", than: "1.2.0"))
+        XCTAssertTrue(ModUpdate.isNewerVersion("1.2.1", than: "1.2"))
+
+        XCTAssertTrue(ModUpdate.isNewerVersion("1.0.0", than: "1.0.0-beta.1"))
+        XCTAssertFalse(ModUpdate.isNewerVersion("1.0.0-beta.1", than: "1.0.0"))
+        XCTAssertTrue(ModUpdate.isNewerVersion("1.0.0-beta.10", than: "1.0.0-beta.2"))
+    }
+
+    @MainActor
+    func testAvailableUpdatesDetection() {
+        let now = Date()
+        let outdated = InstalledMod(
+            id: "owner-OutdatedMod",
+            name: "OutdatedMod",
+            owner: "Owner",
+            version: "1.0.0",
+            description: "",
+            isEnabled: true,
+            dependencies: [],
+            installedAt: now,
+            source: .thunderstore
+        )
+        let current = InstalledMod(
+            id: "Owner-CurrentMod",
+            name: "CurrentMod",
+            owner: "Owner",
+            version: "2.1.0",
+            description: "",
+            isEnabled: true,
+            dependencies: [],
+            installedAt: now,
+            source: .thunderstore
+        )
+        let ahead = InstalledMod(
+            id: "Owner-AheadMod",
+            name: "AheadMod",
+            owner: "Owner",
+            version: "3.0.0",
+            description: "",
+            isEnabled: true,
+            dependencies: [],
+            installedAt: now,
+            source: .thunderstore
+        )
+        let localMod = InstalledMod(
+            id: "Owner-LocalSameID",
+            name: "LocalSameID",
+            owner: "Owner",
+            version: "1.0.0",
+            description: "",
+            isEnabled: true,
+            dependencies: [],
+            installedAt: now,
+            source: .localZip
+        )
+        let deprecated = InstalledMod(
+            id: "Owner-DeprecatedMod",
+            name: "DeprecatedMod",
+            owner: "Owner",
+            version: "1.0.0",
+            description: "",
+            isEnabled: true,
+            dependencies: [],
+            installedAt: now,
+            source: .thunderstore
+        )
+
+        let deprecatedVer = ThunderstoreVersion(
+            uuid4: UUID().uuidString, name: "DeprecatedMod", fullName: "Owner-DeprecatedMod-2.0.0",
+            versionNumber: "2.0.0", description: "Test", downloadURL: "https://example.com/dep.zip",
+            downloads: 10, fileSize: 100, icon: "", dependencies: [], websiteURL: "", dateCreated: "2026-01-01T00:00:00Z"
+        )
+        let deprecatedPkg = ThunderstorePackage(
+            uuid4: UUID().uuidString, name: "DeprecatedMod", fullName: "Owner-DeprecatedMod", owner: "Owner",
+            packageURL: "https://thunderstore.io/c/hades-ii/p/Owner/DeprecatedMod/", ratingScore: 1,
+            categories: [], isDeprecated: true, isPinned: false,
+            dateUpdated: "2026-01-01T00:00:00Z", versions: [deprecatedVer]
+        )
+
+        let catalog = [
+            makePackage(owner: "Owner", name: "OutdatedMod", version: "1.2.0", deps: []),
+            makePackage(owner: "Owner", name: "CurrentMod", version: "2.1.0", deps: []),
+            makePackage(owner: "Owner", name: "AheadMod", version: "2.5.0", deps: []),
+            makePackage(owner: "Owner", name: "LocalSameID", version: "2.0.0", deps: []),
+            deprecatedPkg,
+        ]
+
+        let profile = ModProfile(
+            id: UUID(),
+            name: "Default",
+            createdAt: now,
+            mods: [outdated, current, ahead, localMod, deprecated]
+        )
+
+        let updates = AppStore.availableUpdates(for: profile, catalog: catalog)
+        XCTAssertEqual(updates.count, 1)
+        XCTAssertEqual(updates.first?.id, "owner-OutdatedMod")
+        XCTAssertEqual(updates.first?.currentVersion, "1.0.0")
+        XCTAssertEqual(updates.first?.latestVersion, "1.2.0")
+    }
+
+    func testModUpdatePreservesDisabledStateAndConfig() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("tartarus-update-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let manager = ProfileManager(baseDirectory: tempRoot)
+        let initial = try await manager.loadProfiles()
+        let profileID = initial[0].id
+        let profileDir = try await manager.profileDirectory(for: profileID)
+
+        func buildModZip(version: String, configValue: String, zipName: String) throws -> URL {
+            let stage = tempRoot.appendingPathComponent("stage-\(version)", isDirectory: true)
+            let plugins = stage.appendingPathComponent("plugins", isDirectory: true)
+            let config = stage.appendingPathComponent("config", isDirectory: true)
+            try fm.createDirectory(at: plugins, withIntermediateDirectories: true)
+            try fm.createDirectory(at: config, withIntermediateDirectories: true)
+            try "return '\(version)'".write(to: plugins.appendingPathComponent("main.lua"), atomically: true, encoding: .utf8)
+            try configValue.write(to: config.appendingPathComponent("Tester-Updatable.toml"), atomically: true, encoding: .utf8)
+            let zipURL = tempRoot.appendingPathComponent(zipName)
+            let res = try SystemCommand.run("/usr/bin/ditto", arguments: ["-c", "-k", stage.path, zipURL.path])
+            XCTAssertEqual(res.exitCode, 0)
+            return zipURL
+        }
+
+        let v1Zip = try buildModZip(version: "1.0.0", configValue: "default = true\n", zipName: "v1.zip")
+        let v1Meta = InstalledMod(
+            id: "Tester-Updatable", name: "Updatable", owner: "Tester", version: "1.0.0",
+            description: "v1", isEnabled: true, dependencies: [], installedAt: Date(), source: .thunderstore
+        )
+        _ = try await manager.installZip(v1Zip, into: profileID, metadata: v1Meta)
+        _ = try await manager.setModEnabled("Tester-Updatable", enabled: false, in: profileID)
+
+        let userConfigURL = profileDir.appendingPathComponent("config/Tester-Updatable.toml")
+        try "user_custom = 99\n".write(to: userConfigURL, atomically: true, encoding: .utf8)
+
+        let v2Zip = try buildModZip(version: "2.0.0", configValue: "default = false\n", zipName: "v2.zip")
+        let v2Meta = InstalledMod(
+            id: "Tester-Updatable", name: "Updatable", owner: "Tester", version: "2.0.0",
+            description: "v2", isEnabled: false, dependencies: [], installedAt: Date(), source: .thunderstore
+        )
+        let afterUpdate = try await manager.installZip(v2Zip, into: profileID, metadata: v2Meta)
+
+        XCTAssertEqual(afterUpdate.mods.count, 1)
+        XCTAssertEqual(afterUpdate.mods[0].version, "2.0.0")
+        XCTAssertFalse(afterUpdate.mods[0].isEnabled)
+        XCTAssertFalse(fm.fileExists(atPath: profileDir.appendingPathComponent("plugins/Tester-Updatable").path))
+        XCTAssertTrue(fm.fileExists(atPath: profileDir.appendingPathComponent("plugins_disabled/Tester-Updatable/main.lua").path))
+        XCTAssertEqual(try String(contentsOf: profileDir.appendingPathComponent("plugins_disabled/Tester-Updatable/main.lua"), encoding: .utf8), "return '2.0.0'")
+        XCTAssertEqual(try String(contentsOf: userConfigURL, encoding: .utf8), "user_custom = 99\n")
+    }
+
+    @MainActor
+    func testGlassSegmentedPickerClickAndDragGeometry() {
+        let width: CGFloat = 80
+
+        XCTAssertEqual(GlassSegmentedPicker<LaunchMode>.clampedOffset(-24, segmentWidth: width, count: 2), 0)
+        XCTAssertEqual(GlassSegmentedPicker<LaunchMode>.clampedOffset(42, segmentWidth: width, count: 2), 42)
+        XCTAssertEqual(GlassSegmentedPicker<LaunchMode>.clampedOffset(140, segmentWidth: width, count: 2), 80)
+
+        XCTAssertEqual(GlassSegmentedPicker<LaunchMode>.segmentIndex(forLocationX: -10, segmentWidth: width, count: 2), 0)
+        XCTAssertEqual(GlassSegmentedPicker<LaunchMode>.segmentIndex(forLocationX: 35, segmentWidth: width, count: 2), 0)
+        XCTAssertEqual(GlassSegmentedPicker<LaunchMode>.segmentIndex(forLocationX: 95, segmentWidth: width, count: 2), 1)
+        XCTAssertEqual(GlassSegmentedPicker<LaunchMode>.segmentIndex(forLocationX: 250, segmentWidth: width, count: 2), 1)
+
+        XCTAssertEqual(GlassSegmentedPicker<LaunchMode>.snappedIndex(forOffset: 20, segmentWidth: width, count: 2), 0)
+        XCTAssertEqual(GlassSegmentedPicker<LaunchMode>.snappedIndex(forOffset: 41, segmentWidth: width, count: 2), 1)
+        XCTAssertEqual(GlassSegmentedPicker<LaunchMode>.snappedIndex(forOffset: 79, segmentWidth: width, count: 2), 1)
+    }
+
+    @MainActor
+    func testLaunchDockDefaultExpandedState() {
+        XCTAssertTrue(LaunchDockView.defaultExpandedState(for: .installed))
+        XCTAssertFalse(LaunchDockView.defaultExpandedState(for: .browse))
+        XCTAssertFalse(LaunchDockView.defaultExpandedState(for: .console))
+        XCTAssertFalse(LaunchDockView.defaultExpandedState(for: .settings))
+    }
+
+    func testSecurityPathSanitizationAndContainment() throws {
+        XCTAssertEqual(ProfileManager.sanitizePathComponent(".."), "Unnamed")
+        XCTAssertEqual(ProfileManager.sanitizePathComponent("."), "Unnamed")
+        XCTAssertEqual(ProfileManager.sanitizePathComponent(".hidden"), "hidden")
+        XCTAssertEqual(ProfileManager.sanitizePathComponent("../../etc/passwd"), "etc-passwd")
+        XCTAssertEqual(ProfileManager.sanitizePathComponent("a/b\\c:d\0"), "a-b-c-d")
+        XCTAssertEqual(ProfileManager.sanitizePathComponent(String(repeating: "x", count: 300)).count, 128)
+
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("tartarus-sec-path-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let nested = root.appendingPathComponent("plugins/ValidMod", isDirectory: true)
+        XCTAssertNoThrow(try ProfileManager.assertContained(nested, inside: root))
+        XCTAssertThrowsError(try ProfileManager.assertContained(root, inside: root))
+        XCTAssertThrowsError(try ProfileManager.assertContained(root.deletingLastPathComponent(), inside: root))
+
+        let outside = fm.temporaryDirectory.appendingPathComponent("tartarus-outside-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: outside) }
+
+        let symlink = root.appendingPathComponent("escape")
+        try fm.createSymbolicLink(at: symlink, withDestinationURL: outside)
+        XCTAssertThrowsError(try ProfileManager.assertContained(symlink.appendingPathComponent("file.lua"), inside: root))
+    }
+
+    func testSecurityZipSlipAndSymlinkRejection() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("tartarus-sec-zip-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let manager = ProfileManager(baseDirectory: tempRoot)
+        let profiles = try await manager.loadProfiles()
+        let profileID = try XCTUnwrap(profiles.first?.id)
+        let profileDir = try await manager.profileDirectory(for: profileID)
+
+        // 1. Zip archive with ../ path traversal entry.
+        let slipZip = tempRoot.appendingPathComponent("slip.zip")
+        let makeSlip = try SystemCommand.run(
+            "/usr/bin/python3",
+            arguments: [
+                "-c",
+                "import zipfile, sys; z = zipfile.ZipFile(sys.argv[1], 'w'); z.writestr('../evil.txt', 'pwn'); z.close()",
+                slipZip.path,
+            ]
+        )
+        XCTAssertEqual(makeSlip.exitCode, 0)
+
+        do {
+            _ = try await manager.installZip(slipZip, into: profileID, metadata: nil)
+            XCTFail("Expected unsafeArchive error for zip-slip archive")
+        } catch let error as ProfileManagerError {
+            guard case .unsafeArchive = error else {
+                return XCTFail("Unexpected ProfileManagerError: \(error)")
+            }
+        }
+        XCTAssertFalse(fm.fileExists(atPath: tempRoot.appendingPathComponent("evil.txt").path))
+
+        // 2. Zip archive containing a symlink entry.
+        let stage = tempRoot.appendingPathComponent("symstage", isDirectory: true)
+        try fm.createDirectory(at: stage, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: stage.appendingPathComponent("link.txt").path, withDestinationPath: "/etc/hosts")
+        let symlinkZip = tempRoot.appendingPathComponent("symlink.zip")
+        let makeSym = try SystemCommand.run(
+            "/usr/bin/zip",
+            arguments: ["--symlinks", "-rq", symlinkZip.path, stage.path]
+        )
+        XCTAssertEqual(makeSym.exitCode, 0)
+
+        do {
+            _ = try await manager.installZip(symlinkZip, into: profileID, metadata: nil)
+            XCTFail("Expected unsafeArchive error for symlink archive")
+        } catch let error as ProfileManagerError {
+            guard case .unsafeArchive = error else {
+                return XCTFail("Unexpected ProfileManagerError: \(error)")
+            }
+        }
+        let installedPlugins = try fm.contentsOfDirectory(atPath: profileDir.appendingPathComponent("plugins").path)
+        XCTAssertTrue(installedPlugins.isEmpty)
+
+        XCTAssertThrowsError(try ProfileManager.validateZipEntryNames(["C:\\Windows\\system32\\cmd.exe"]))
+        XCTAssertThrowsError(try ProfileManager.validateZipEntryNames(["/abs/path.lua"]))
+        XCTAssertThrowsError(try ProfileManager.validateZipEntryNames(Array(repeating: "a.lua", count: 5_001)))
+    }
+
+    func testSecurityURLAllowlistAndImageGuard() throws {
+        XCTAssertNotNil(ThunderstoreAPI.validatedDownloadURL(from: "https://thunderstore.io/package/download/Owner/Mod/1.0.0/"))
+        XCTAssertNotNil(ThunderstoreAPI.validatedDownloadURL(from: "https://gcdn.thunderstore.io/live/repository/packages/Mod-1.0.0.zip"))
+        XCTAssertNil(ThunderstoreAPI.validatedDownloadURL(from: "http://thunderstore.io/mod.zip"))
+        XCTAssertNil(ThunderstoreAPI.validatedDownloadURL(from: "file:///etc/passwd"))
+        XCTAssertNil(ThunderstoreAPI.validatedDownloadURL(from: "https://evil.com/mod.zip"))
+        XCTAssertNil(ThunderstoreAPI.validatedDownloadURL(from: "https://thunderstore.io.evil.com/mod.zip"))
+
+        XCTAssertTrue(SessionImageCache.isAllowedImageURL(try XCTUnwrap(URL(string: "https://example.com/icon.png"))))
+        XCTAssertTrue(SessionImageCache.isAllowedImageURL(try XCTUnwrap(URL(string: "http://example.com/icon.png"))))
+        XCTAssertFalse(SessionImageCache.isAllowedImageURL(try XCTUnwrap(URL(string: "file:///etc/hosts"))))
+        XCTAssertFalse(SessionImageCache.isAllowedImageURL(try XCTUnwrap(URL(string: "javascript:alert(1)"))))
+    }
+
+    func testStressSystemCommandLargeConcurrentPipes() throws {
+        let script = "import sys; sys.stdout.write('A' * 262144); sys.stdout.flush(); sys.stderr.write('B' * 262144); sys.stderr.flush()"
+        let result = try SystemCommand.run("/usr/bin/python3", arguments: ["-c", script])
+        XCTAssertEqual(result.exitCode, 0)
+        XCTAssertEqual(result.stdout.count, 262_144)
+        XCTAssertEqual(result.stderr.count, 262_144)
+    }
+
+    func testSecurityBinaryPatcherValidation() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("tartarus-sec-bin-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let textFile = tempRoot.appendingPathComponent("not-macho.txt")
+        try "hello world".write(to: textFile, atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try BinaryPatcher.validateMachOExecutable(at: textFile))
+
+        let machoFile = tempRoot.appendingPathComponent("valid-macho")
+        try Data([0xCF, 0xFA, 0xED, 0xFE, 0x00, 0x00, 0x00, 0x00]).write(to: machoFile)
+        XCTAssertNoThrow(try BinaryPatcher.validateMachOExecutable(at: machoFile))
+
+        let linkFile = tempRoot.appendingPathComponent("symlink-macho")
+        try fm.createSymbolicLink(at: linkFile, withDestinationURL: machoFile)
+        XCTAssertThrowsError(try BinaryPatcher.validateMachOExecutable(at: linkFile))
+    }
+
+    func testStressMarkdownDeepNestingAndLargeDocument() {
+        let deepOpen = String(repeating: "<details><summary>Layer</summary>\n", count: 100)
+        let deepClose = String(repeating: "</details>\n", count: 100)
+        let deepBlocks = MarkdownParser.parse(deepOpen + "Inner text\n" + deepClose)
+        XCTAssertFalse(deepBlocks.isEmpty)
+
+        let line = "# Section Heading\n\nParagraph text with [link](https://thunderstore.io) and **bold**.\n\n"
+        let repeatCount = (350_000 / line.count) + 1
+        let largeDoc = String(repeating: line, count: repeatCount)
+        let largeBlocks = MarkdownParser.parse(largeDoc)
+        XCTAssertFalse(largeBlocks.isEmpty)
+    }
+
+    @MainActor
+    func testStressLogBufferAndLargeDependencyGraph() {
+        let store = AppStore()
+        for idx in 0 ..< 5_000 {
+            if idx % 2 == 0 {
+                store.appendLog(LogEntry(stream: .stderr, message: "real failure \(idx)"))
+            } else {
+                store.appendLog(LogEntry(stream: .loader, message: "[Hell2Modding] info \(idx)"))
+            }
+        }
+        XCTAssertEqual(store.logs.count, 2_000)
+        XCTAssertEqual(store.errorLogCount, 1_000)
+
+        var packages: [ThunderstorePackage] = []
+        for idx in 0 ..< 100 {
+            var deps: [String] = []
+            if idx > 0 {
+                deps.append("Owner-Pkg\(idx - 1)-1.0.0")
+            }
+            if idx == 0 {
+                deps.append("Owner-Pkg99-1.0.0")
+            }
+            packages.append(makePackage(owner: "Owner", name: "Pkg\(idx)", version: "1.0.0", deps: deps))
+        }
+
+        let resolved = ThunderstoreAPI.resolveDependencies(for: packages[99], catalog: packages)
+        XCTAssertEqual(resolved.count, 100)
+        XCTAssertEqual(resolved.first?.package.fullName, "Owner-Pkg0")
+        XCTAssertEqual(resolved.last?.package.fullName, "Owner-Pkg99")
+    }
+
+    func testSteamLocalConfigUpsertAndAutoConfigure() async throws {
+        let option = "\"/Users/test/Library/Application Support/TartarusManager/steam-launch.sh\" %command%"
+
+        let noOptionVDF = """
+        "UserLocalConfigStore"
+        {
+        \t"Software"
+        \t{
+        \t\t"Valve"
+        \t\t{
+        \t\t\t"Steam"
+        \t\t\t{
+        \t\t\t\t"apps"
+        \t\t\t\t{
+        \t\t\t\t\t"1145350"
+        \t\t\t\t\t{
+        \t\t\t\t\t\t"cloud"
+        \t\t\t\t\t\t{
+        \t\t\t\t\t\t\t"last_sync_state"\t\t"synchronized"
+        \t\t\t\t\t\t}
+        \t\t\t\t\t\t"LastPlayed"\t\t"1700000000"
+        \t\t\t\t\t}
+        \t\t\t\t}
+        \t\t\t}
+        \t\t}
+        \t}
+        }
+        """
+
+        let inserted = try XCTUnwrap(GameLauncher.upsertLaunchOption(in: noOptionVDF, option: option))
+        XCTAssertTrue(GameLauncher.localConfigContainsWrapper(inserted))
+        XCTAssertEqual(GameLauncher.upsertLaunchOption(in: inserted, option: option), inserted)
+
+        let existingOtherVDF = """
+        "UserLocalConfigStore"
+        {
+        \t"apps"
+        \t{
+        \t\t"1030300"
+        \t\t{
+        \t\t\t"LaunchOptions"\t\t"keep-this"
+        \t\t}
+        \t\t"1145350"
+        \t\t{
+        \t\t\t"LaunchOptions"\t\t"WINEDLLOVERRIDES=foo %command%"
+        \t\t}
+        \t}
+        }
+        """
+        let replaced = try XCTUnwrap(GameLauncher.upsertLaunchOption(in: existingOtherVDF, option: option))
+        XCTAssertTrue(GameLauncher.localConfigContainsWrapper(replaced))
+        XCTAssertTrue(replaced.contains("\"LaunchOptions\"\t\t\"keep-this\""))
+        XCTAssertFalse(replaced.contains("WINEDLLOVERRIDES=foo"))
+
+        XCTAssertNil(GameLauncher.upsertLaunchOption(in: "\"UserLocalConfigStore\"\n{\n\t\"apps\"\n\t{\n\t}\n}", option: option))
+
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("tartarus-steam-cfg-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let steamDir = tempRoot.appendingPathComponent("Steam", isDirectory: true)
+        let configDir = steamDir.appendingPathComponent("userdata/12345/config", isDirectory: true)
+        let supportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
+        try fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+
+        let configURL = configDir.appendingPathComponent("localconfig.vdf")
+        try noOptionVDF.write(to: configURL, atomically: true, encoding: .utf8)
+
+        XCTAssertFalse(GameLauncher.isSteamLaunchOptionConfigured(steamDirectory: steamDir))
+        let count = try await GameLauncher.configureSteamLaunchOption(
+            steamDirectory: steamDir,
+            baseDirectory: supportDir,
+            allowWhenSteamRunning: true
+        )
+        XCTAssertEqual(count, 1)
+        XCTAssertTrue(GameLauncher.isSteamLaunchOptionConfigured(steamDirectory: steamDir))
+        XCTAssertTrue(fm.fileExists(atPath: configDir.appendingPathComponent("localconfig.vdf.tartarus.bak").path))
+        XCTAssertTrue(fm.fileExists(atPath: GameLauncher.steamWrapperURL(in: supportDir).path))
+    }
+
+    func testShouldPresentInitialSetupPolicy() {
+        XCTAssertFalse(
+            AppStore.shouldPresentInitialSetup(
+                hasCompletedInitialSetup: true,
+                gameFound: false,
+                isInjectionReady: false,
+                isSteamLaunchOptionConfigured: false
+            )
+        )
+        XCTAssertFalse(
+            AppStore.shouldPresentInitialSetup(
+                hasCompletedInitialSetup: false,
+                gameFound: true,
+                isInjectionReady: true,
+                isSteamLaunchOptionConfigured: true
+            )
+        )
+        XCTAssertTrue(
+            AppStore.shouldPresentInitialSetup(
+                hasCompletedInitialSetup: false,
+                gameFound: false,
+                isInjectionReady: true,
+                isSteamLaunchOptionConfigured: true
+            )
+        )
+        XCTAssertTrue(
+            AppStore.shouldPresentInitialSetup(
+                hasCompletedInitialSetup: false,
+                gameFound: true,
+                isInjectionReady: false,
+                isSteamLaunchOptionConfigured: true
+            )
+        )
+        XCTAssertTrue(
+            AppStore.shouldPresentInitialSetup(
+                hasCompletedInitialSetup: false,
+                gameFound: true,
+                isInjectionReady: true,
+                isSteamLaunchOptionConfigured: false
+            )
+        )
+    }
+
+    private func makePackage(owner: String, name: String, version: String, deps: [String]) -> ThunderstorePackage {
+        let fullName = "\(owner)-\(name)"
+        let ver = ThunderstoreVersion(
+            uuid4: UUID().uuidString,
+            name: name,
+            fullName: "\(fullName)-\(version)",
+            versionNumber: version,
+            description: "Test",
+            downloadURL: "https://example.com/\(fullName).zip",
+            downloads: 100,
+            fileSize: 1024,
+            icon: "",
+            dependencies: deps,
+            websiteURL: "",
+            dateCreated: "2026-01-01T00:00:00Z"
+        )
+        return ThunderstorePackage(
+            uuid4: UUID().uuidString,
+            name: name,
+            fullName: fullName,
+            owner: owner,
+            packageURL: "https://thunderstore.io/c/hades-ii/p/\(owner)/\(name)/",
+            ratingScore: 1,
+            categories: [],
+            isDeprecated: false,
+            isPinned: false,
+            dateUpdated: "2026-01-01T00:00:00Z",
+            versions: [ver]
+        )
+    }
+}

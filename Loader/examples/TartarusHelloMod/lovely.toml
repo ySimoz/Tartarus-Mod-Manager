@@ -1,0 +1,10 @@
+[manifest]
+priority = 0
+
+[[patches]]
+[patches.pattern]
+target = "TestScript.lua"
+pattern = "gold = 0"
+position = "at"
+payload = "gold = 999"
+match_indent = false

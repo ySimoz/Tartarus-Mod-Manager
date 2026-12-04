@@ -1,0 +1,8 @@
+{
+  "name": "TartarusHelloMod",
+  "author": "Tartarus",
+  "version_number": "1.0.0",
+  "website_url": "",
+  "description": "Minimal verification mod for TartarusManager Phase 3.",
+  "dependencies": []
+}

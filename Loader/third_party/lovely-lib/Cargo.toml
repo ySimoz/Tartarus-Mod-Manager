@@ -1,0 +1,13 @@
+[package]
+name = "lovely-lib"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "lovely_lib"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

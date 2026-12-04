@@ -1,0 +1,555 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		1D587691033C4F0C3B888459 /* ThunderstoreBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E9D5DE3267B51023B5606B5 /* ThunderstoreBrowserView.swift */; };
+		205FEF022992AFE0977B20E8 /* ProfileManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 027FF97781D007200DF00719 /* ProfileManager.swift */; };
+		363C0B5E61D649220F9523F4 /* ConsoleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E049DD25799B5CDE81DCB28D /* ConsoleView.swift */; };
+		4534596E906D5340CF7CF8F3 /* TartarusManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFCF6E23C37B4B2930DBEA98 /* TartarusManagerTests.swift */; };
+		4DCFA37F5F0DE3190A06C8E9 /* MainSplitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D90E6DB14A72EDDB4DA081C2 /* MainSplitView.swift */; };
+		65C13C7083424619CC668FF5 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 534D418D0450168EF044C635 /* Assets.xcassets */; };
+		77B767CE7D6213B25A881FCF /* GameDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8E0FB45E74C7B43F45D3698 /* GameDetector.swift */; };
+		81766186E0B077CF095F73FB /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3560C75C2CDA92BFCAEFD3E7 /* SettingsView.swift */; };
+		B1AC4976DCF077E659651F11 /* MarkdownDocumentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDD639B1B96FBA9FB0E678E0 /* MarkdownDocumentView.swift */; };
+		B21870F1E483C67183999384 /* InstalledModsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3E9308C269B0611EF3A64B0 /* InstalledModsView.swift */; };
+		BB54374C45B4DC95211614D7 /* ModPackage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C4BB354342A9C264698EC91 /* ModPackage.swift */; };
+		D3AAF3281576BA146FB8FFC5 /* SystemCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BBAA373232C1A4AD2D01E0E /* SystemCommand.swift */; };
+		DB5806601A7F3688F20F6AB4 /* TartarusManagerApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 165737C848D296568043193F /* TartarusManagerApp.swift */; };
+		DBFDAB5C18B9935396238892 /* AppStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BD16F02B6F957B37B886002 /* AppStore.swift */; };
+		DF1B7E1D2C516037DED72A8B /* ImageCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = F89F8240320A5F2B7E29C4EF /* ImageCache.swift */; };
+		E76017A8D084C6FAA64229BF /* ModProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39A0B7B83809BB0D2419B28D /* ModProfile.swift */; };
+		EB977784486E2E53AA205245 /* BinaryPatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 241B080C82995CC556BC17E0 /* BinaryPatcher.swift */; };
+		F9A67052D51F0A4ECF405D56 /* GameLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02634BA5617148B667B7BDB7 /* GameLauncher.swift */; };
+		FD5D80FB2F85C6CB71E79E69 /* ThunderstoreAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = F885E576DC1AC4F207064197 /* ThunderstoreAPI.swift */; };
+		FD73C48AAF98B37E2A7337FA /* ModCompatibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2AA60644DD0F80016A02F49 /* ModCompatibility.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		E14621E404207F5A0EEF440C /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0B5A5540B467666699CE00E8 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 6A5D6E7CB1184638D4E647BB;
+			remoteInfo = TartarusManager;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		02634BA5617148B667B7BDB7 /* GameLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameLauncher.swift; sourceTree = "<group>"; };
+		027FF97781D007200DF00719 /* ProfileManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileManager.swift; sourceTree = "<group>"; };
+		165737C848D296568043193F /* TartarusManagerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TartarusManagerApp.swift; sourceTree = "<group>"; };
+		1BCBB5725A181B00B4707D00 /* TartarusManager.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TartarusManager.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		241B080C82995CC556BC17E0 /* BinaryPatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BinaryPatcher.swift; sourceTree = "<group>"; };
+		3560C75C2CDA92BFCAEFD3E7 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		39A0B7B83809BB0D2419B28D /* ModProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModProfile.swift; sourceTree = "<group>"; };
+		534D418D0450168EF044C635 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		5E9D5DE3267B51023B5606B5 /* ThunderstoreBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderstoreBrowserView.swift; sourceTree = "<group>"; };
+		6BD16F02B6F957B37B886002 /* AppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStore.swift; sourceTree = "<group>"; };
+		7BBAA373232C1A4AD2D01E0E /* SystemCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemCommand.swift; sourceTree = "<group>"; };
+		8C4BB354342A9C264698EC91 /* ModPackage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModPackage.swift; sourceTree = "<group>"; };
+		A8E0FB45E74C7B43F45D3698 /* GameDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameDetector.swift; sourceTree = "<group>"; };
+		AFCF6E23C37B4B2930DBEA98 /* TartarusManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TartarusManagerTests.swift; sourceTree = "<group>"; };
+		C2AA60644DD0F80016A02F49 /* ModCompatibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModCompatibility.swift; sourceTree = "<group>"; };
+		D90E6DB14A72EDDB4DA081C2 /* MainSplitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainSplitView.swift; sourceTree = "<group>"; };
+		DDD639B1B96FBA9FB0E678E0 /* MarkdownDocumentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownDocumentView.swift; sourceTree = "<group>"; };
+		DEBF8092EEF2940107CFE761 /* TartarusManagerTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TartarusManagerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		E049DD25799B5CDE81DCB28D /* ConsoleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConsoleView.swift; sourceTree = "<group>"; };
+		E3E9308C269B0611EF3A64B0 /* InstalledModsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstalledModsView.swift; sourceTree = "<group>"; };
+		F885E576DC1AC4F207064197 /* ThunderstoreAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThunderstoreAPI.swift; sourceTree = "<group>"; };
+		F89F8240320A5F2B7E29C4EF /* ImageCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageCache.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		0ADD40602033489EA163F19F /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				E049DD25799B5CDE81DCB28D /* ConsoleView.swift */,
+				E3E9308C269B0611EF3A64B0 /* InstalledModsView.swift */,
+				D90E6DB14A72EDDB4DA081C2 /* MainSplitView.swift */,
+				DDD639B1B96FBA9FB0E678E0 /* MarkdownDocumentView.swift */,
+				3560C75C2CDA92BFCAEFD3E7 /* SettingsView.swift */,
+				5E9D5DE3267B51023B5606B5 /* ThunderstoreBrowserView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		0BB61922B18A2BA45D276005 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				165737C848D296568043193F /* TartarusManagerApp.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		4503214141A6E5A546CAF32F /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				6BD16F02B6F957B37B886002 /* AppStore.swift */,
+				241B080C82995CC556BC17E0 /* BinaryPatcher.swift */,
+				A8E0FB45E74C7B43F45D3698 /* GameDetector.swift */,
+				02634BA5617148B667B7BDB7 /* GameLauncher.swift */,
+				F89F8240320A5F2B7E29C4EF /* ImageCache.swift */,
+				C2AA60644DD0F80016A02F49 /* ModCompatibility.swift */,
+				027FF97781D007200DF00719 /* ProfileManager.swift */,
+				7BBAA373232C1A4AD2D01E0E /* SystemCommand.swift */,
+				F885E576DC1AC4F207064197 /* ThunderstoreAPI.swift */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		54C02AE401B979ECCE36CA55 /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				AFCF6E23C37B4B2930DBEA98 /* TartarusManagerTests.swift */,
+			);
+			name = Tests;
+			path = TartarusManager/Tests;
+			sourceTree = "<group>";
+		};
+		8513F5C364725BF9728760C2 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				8C4BB354342A9C264698EC91 /* ModPackage.swift */,
+				39A0B7B83809BB0D2419B28D /* ModProfile.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		C21F468640D3328DFA28F14C /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				1BCBB5725A181B00B4707D00 /* TartarusManager.app */,
+				DEBF8092EEF2940107CFE761 /* TartarusManagerTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		E51AE1ADC06E39516289A357 /* TartarusManager */ = {
+			isa = PBXGroup;
+			children = (
+				534D418D0450168EF044C635 /* Assets.xcassets */,
+				0BB61922B18A2BA45D276005 /* App */,
+				4503214141A6E5A546CAF32F /* Core */,
+				8513F5C364725BF9728760C2 /* Models */,
+				0ADD40602033489EA163F19F /* Views */,
+			);
+			path = TartarusManager;
+			sourceTree = "<group>";
+		};
+		F497ABE80EDD9ACC385BBBB0 = {
+			isa = PBXGroup;
+			children = (
+				E51AE1ADC06E39516289A357 /* TartarusManager */,
+				54C02AE401B979ECCE36CA55 /* Tests */,
+				C21F468640D3328DFA28F14C /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		66C704E791ACEDF2635C9F78 /* TartarusManagerTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 2E6E2C573E3AA03525F2281C /* Build configuration list for PBXNativeTarget "TartarusManagerTests" */;
+			buildPhases = (
+				CBC92CE6608AD411C8314A25 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				FD1C0B1E42ADF72AA1A38925 /* PBXTargetDependency */,
+			);
+			name = TartarusManagerTests;
+			packageProductDependencies = (
+			);
+			productName = TartarusManagerTests;
+			productReference = DEBF8092EEF2940107CFE761 /* TartarusManagerTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		6A5D6E7CB1184638D4E647BB /* TartarusManager */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 6A58FB0D5659374A0E4B14D8 /* Build configuration list for PBXNativeTarget "TartarusManager" */;
+			buildPhases = (
+				63D29A460DFAFB4E6288175A /* Sources */,
+				4BDE66A5D2E5D94651AF7248 /* Resources */,
+				A40691D60B2E8BDC1B1F9A55 /* Bundle libHell2Modding.dylib */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = TartarusManager;
+			packageProductDependencies = (
+			);
+			productName = TartarusManager;
+			productReference = 1BCBB5725A181B00B4707D00 /* TartarusManager.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		0B5A5540B467666699CE00E8 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 2600;
+				TargetAttributes = {
+					66C704E791ACEDF2635C9F78 = {
+						ProvisioningStyle = Manual;
+					};
+					6A5D6E7CB1184638D4E647BB = {
+						ProvisioningStyle = Manual;
+					};
+				};
+			};
+			buildConfigurationList = 4B2259DC4A8AEBCE528D58AD /* Build configuration list for PBXProject "TartarusManager" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = F497ABE80EDD9ACC385BBBB0;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = C21F468640D3328DFA28F14C /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				6A5D6E7CB1184638D4E647BB /* TartarusManager */,
+				66C704E791ACEDF2635C9F78 /* TartarusManagerTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		4BDE66A5D2E5D94651AF7248 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				65C13C7083424619CC668FF5 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		A40691D60B2E8BDC1B1F9A55 /* Bundle libHell2Modding.dylib */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Bundle libHell2Modding.dylib";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -euo pipefail\nLOADER_ROOT=\"$SRCROOT/../Loader\"\nDYLIB_SRC=\"$LOADER_ROOT/build/libHell2Modding.dylib\"\nif [[ ! -f \"$DYLIB_SRC\" ]]; then\n  \"$LOADER_ROOT/scripts/build_dylib.sh\"\nfi\nDEST_DIR=\"$BUILT_PRODUCTS_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\nmkdir -p \"$DEST_DIR\"\ncp -f \"$DYLIB_SRC\" \"$DEST_DIR/libHell2Modding.dylib\"\ncodesign --force --sign - \"$DEST_DIR/libHell2Modding.dylib\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		63D29A460DFAFB4E6288175A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DBFDAB5C18B9935396238892 /* AppStore.swift in Sources */,
+				EB977784486E2E53AA205245 /* BinaryPatcher.swift in Sources */,
+				363C0B5E61D649220F9523F4 /* ConsoleView.swift in Sources */,
+				77B767CE7D6213B25A881FCF /* GameDetector.swift in Sources */,
+				F9A67052D51F0A4ECF405D56 /* GameLauncher.swift in Sources */,
+				DF1B7E1D2C516037DED72A8B /* ImageCache.swift in Sources */,
+				B21870F1E483C67183999384 /* InstalledModsView.swift in Sources */,
+				4DCFA37F5F0DE3190A06C8E9 /* MainSplitView.swift in Sources */,
+				B1AC4976DCF077E659651F11 /* MarkdownDocumentView.swift in Sources */,
+				FD73C48AAF98B37E2A7337FA /* ModCompatibility.swift in Sources */,
+				BB54374C45B4DC95211614D7 /* ModPackage.swift in Sources */,
+				E76017A8D084C6FAA64229BF /* ModProfile.swift in Sources */,
+				205FEF022992AFE0977B20E8 /* ProfileManager.swift in Sources */,
+				81766186E0B077CF095F73FB /* SettingsView.swift in Sources */,
+				D3AAF3281576BA146FB8FFC5 /* SystemCommand.swift in Sources */,
+				DB5806601A7F3688F20F6AB4 /* TartarusManagerApp.swift in Sources */,
+				FD5D80FB2F85C6CB71E79E69 /* ThunderstoreAPI.swift in Sources */,
+				1D587691033C4F0C3B888459 /* ThunderstoreBrowserView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CBC92CE6608AD411C8314A25 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4534596E906D5340CF7CF8F3 /* TartarusManagerTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		FD1C0B1E42ADF72AA1A38925 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 6A5D6E7CB1184638D4E647BB /* TartarusManager */;
+			targetProxy = E14621E404207F5A0EEF440C /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		0230D33051E73BC2673C50C3 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = TartarusManager/TartarusManager.entitlements;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_HARDENED_RUNTIME = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Tartarus Manager";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.tartarus.manager;
+				PRODUCT_NAME = TartarusManager;
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		2BE338F3F909B38DD15731EC /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.tartarus.manager.tests;
+				SDKROOT = macosx;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/TartarusManager.app/Contents/MacOS/TartarusManager";
+			};
+			name = Release;
+		};
+		74EB4777F6FE3BC4DB143CEB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.tartarus.manager.tests;
+				SDKROOT = macosx;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/TartarusManager.app/Contents/MacOS/TartarusManager";
+			};
+			name = Debug;
+		};
+		74ECB8C9B521C9FD8F602613 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		DB827CA903D4168E6EE2BEF2 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		EEA92597BF4BA586333528CF /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = TartarusManager/TartarusManager.entitlements;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_HARDENED_RUNTIME = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Tartarus Manager";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.tartarus.manager;
+				PRODUCT_NAME = TartarusManager;
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		2E6E2C573E3AA03525F2281C /* Build configuration list for PBXNativeTarget "TartarusManagerTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				74EB4777F6FE3BC4DB143CEB /* Debug */,
+				2BE338F3F909B38DD15731EC /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		4B2259DC4A8AEBCE528D58AD /* Build configuration list for PBXProject "TartarusManager" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DB827CA903D4168E6EE2BEF2 /* Debug */,
+				74ECB8C9B521C9FD8F602613 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		6A58FB0D5659374A0E4B14D8 /* Build configuration list for PBXNativeTarget "TartarusManager" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EEA92597BF4BA586333528CF /* Debug */,
+				0230D33051E73BC2673C50C3 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 0B5A5540B467666699CE00E8 /* Project object */;
+}
