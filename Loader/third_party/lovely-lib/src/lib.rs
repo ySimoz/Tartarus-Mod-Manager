@@ -1,5 +1,6 @@
 use regex::RegexBuilder;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int};
 use std::fs;
 use std::panic::{self, AssertUnwindSafe};
@@ -15,6 +16,8 @@ struct Manifest {
 struct PatchFile {
     #[serde(default)]
     manifest: Manifest,
+    #[serde(default)]
+    vars: HashMap<String, toml::Value>,
     #[serde(default)]
     patches: Vec<PatchEntry>,
 }
@@ -76,6 +79,7 @@ enum PatchKind {
     Copy {
         patch: CopyPatch,
         mod_root: PathBuf,
+        vars: HashMap<String, String>,
     },
 }
 
@@ -120,8 +124,11 @@ impl LovelyPatcher {
                         let content = normalize_text(&raw);
                         if let Ok(parsed) = toml::from_str::<PatchFile>(&content) {
                             let priority = parsed.manifest.priority;
+                            let vars = extract_vars(&parsed.vars);
                             for entry in parsed.patches {
-                                if let Some(p) = entry.pattern {
+                                if let Some(mut p) = entry.pattern {
+                                    p.pattern = interpolate_vars(&p.pattern, &vars);
+                                    p.payload = interpolate_vars(&p.payload, &vars);
                                     rules.push(LoadedRule {
                                         priority,
                                         order,
@@ -129,7 +136,9 @@ impl LovelyPatcher {
                                         kind: PatchKind::Pattern(p),
                                     });
                                     order += 1;
-                                } else if let Some(r) = entry.regex {
+                                } else if let Some(mut r) = entry.regex {
+                                    r.pattern = interpolate_vars(&r.pattern, &vars);
+                                    r.payload = interpolate_vars(&r.payload, &vars);
                                     rules.push(LoadedRule {
                                         priority,
                                         order,
@@ -145,6 +154,7 @@ impl LovelyPatcher {
                                         kind: PatchKind::Copy {
                                             patch: c,
                                             mod_root: mod_root.clone(),
+                                            vars: vars.clone(),
                                         },
                                     });
                                     order += 1;
@@ -175,7 +185,9 @@ impl LovelyPatcher {
             let next = match &rule.kind {
                 PatchKind::Pattern(p) => apply_pattern(&current, p),
                 PatchKind::Regex(r) => apply_regex(&current, r),
-                PatchKind::Copy { patch, mod_root } => apply_copy(&current, patch, mod_root),
+                PatchKind::Copy { patch, mod_root, vars } => {
+                    apply_copy(&current, patch, mod_root, vars)
+                }
             };
             if let Some(updated) = next {
                 current = updated;
@@ -243,14 +255,63 @@ fn target_matches(chunk_name: &str, target: &str) -> bool {
     false
 }
 
+fn extract_vars(raw: &HashMap<String, toml::Value>) -> HashMap<String, String> {
+    let mut out = HashMap::with_capacity(raw.len());
+    for (k, v) in raw {
+        match v {
+            toml::Value::String(s) => {
+                out.insert(k.clone(), s.clone());
+            }
+            toml::Value::Integer(n) => {
+                out.insert(k.clone(), n.to_string());
+            }
+            toml::Value::Float(f) => {
+                out.insert(k.clone(), f.to_string());
+            }
+            toml::Value::Boolean(b) => {
+                out.insert(k.clone(), b.to_string());
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn interpolate_vars(text: &str, vars: &HashMap<String, String>) -> String {
+    if vars.is_empty() || !text.contains("{{") {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open_idx) = rest.find("{{") {
+        out.push_str(&rest[..open_idx]);
+        let after_open = &rest[open_idx + 2..];
+        if let Some(close_idx) = after_open.find("}}") {
+            let inner = after_open[..close_idx].trim();
+            if let Some(var_part) = inner.strip_prefix("lovely:") {
+                let key = var_part.trim();
+                if let Some(val) = vars.get(key) {
+                    out.push_str(val);
+                    rest = &after_open[close_idx + 2..];
+                    continue;
+                }
+            }
+        }
+        out.push_str("{{");
+        rest = after_open;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn leading_indent(line: &str) -> &str {
+    let len = line.bytes().take_while(|b| *b == b' ' || *b == b'\t').count();
+    &line[..len]
+}
+
 fn line_indent_at(text: &str, byte_index: usize) -> &str {
     let line_start = text[..byte_index].rfind('\n').map_or(0, |i| i + 1);
-    let slice = &text[line_start..byte_index];
-    let len = slice
-        .bytes()
-        .take_while(|b| *b == b' ' || *b == b'\t')
-        .count();
-    &slice[..len]
+    leading_indent(&text[line_start..byte_index])
 }
 
 fn indent_payload(payload: &str, indent: &str) -> String {
@@ -281,11 +342,11 @@ fn apply_pattern(input: &str, patch: &PatternPatch) -> Option<String> {
     } else if input.contains("\r\n") {
         normalized_storage = input.replace("\r\n", "\n");
         if !normalized_storage.contains(&patch.pattern) {
-            return None;
+            return apply_pattern_line_trimmed(normalized_storage.as_str(), patch);
         }
         normalized_storage.as_str()
     } else {
-        return None;
+        return apply_pattern_line_trimmed(input, patch);
     };
 
     let mut out = String::with_capacity(source.len() + patch.payload.len());
@@ -321,6 +382,112 @@ fn apply_pattern(input: &str, patch: &PatternPatch) -> Option<String> {
         }
         cursor = match_end;
         count += 1;
+    }
+
+    if count == 0 {
+        return apply_pattern_line_trimmed(source, patch);
+    }
+    out.push_str(&source[cursor..]);
+    Some(out)
+}
+
+struct LineSpan<'a> {
+    start: usize,
+    content_end: usize,
+    end: usize,
+    trimmed: &'a str,
+}
+
+fn split_line_spans(text: &str) -> Vec<LineSpan<'_>> {
+    let mut spans = Vec::new();
+    let mut start = 0usize;
+    let bytes = text.as_bytes();
+    while start < bytes.len() {
+        let rel_nl = text[start..].find('\n');
+        let (content_end, end) = match rel_nl {
+            Some(off) => (start + off, start + off + 1),
+            None => (text.len(), text.len()),
+        };
+        spans.push(LineSpan {
+            start,
+            content_end,
+            end,
+            trimmed: text[start..content_end].trim(),
+        });
+        start = end;
+    }
+    spans
+}
+
+fn apply_pattern_line_trimmed(source: &str, patch: &PatternPatch) -> Option<String> {
+    let trimmed_pattern = patch.pattern.trim();
+    if trimmed_pattern.is_empty() {
+        return None;
+    }
+    let pat_lines: Vec<&str> = trimmed_pattern.split('\n').map(str::trim).collect();
+    if pat_lines.is_empty() {
+        return None;
+    }
+    let lines = split_line_spans(source);
+    if lines.len() < pat_lines.len() {
+        return None;
+    }
+
+    let max_times = patch.times.unwrap_or(usize::MAX);
+    let mut out = String::with_capacity(source.len() + patch.payload.len());
+    let mut cursor = 0usize;
+    let mut count = 0usize;
+    let mut i = 0usize;
+
+    while i <= lines.len() - pat_lines.len() && count < max_times {
+        let matched_all = (0..pat_lines.len()).all(|k| lines[i + k].trimmed == pat_lines[k]);
+        if !matched_all {
+            i += 1;
+            continue;
+        }
+
+        let match_start = lines[i].start;
+        let last = &lines[i + pat_lines.len() - 1];
+        let match_end = last.end;
+        let had_newline = match_end > last.content_end;
+        let indent = leading_indent(&source[lines[i].start..lines[i].content_end]);
+
+        let mut payload = if patch.match_indent {
+            indent_payload(&patch.payload, indent)
+        } else {
+            patch.payload.clone()
+        };
+
+        out.push_str(&source[cursor..match_start]);
+        match patch.position {
+            Position::Before => {
+                if !payload.ends_with('\n') {
+                    payload.push('\n');
+                }
+                out.push_str(&payload);
+                out.push_str(&source[match_start..match_end]);
+            }
+            Position::After => {
+                out.push_str(&source[match_start..match_end]);
+                if !had_newline && !payload.starts_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str(&payload);
+                if had_newline && !payload.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            Position::At => {
+                if had_newline && !payload.ends_with('\n') {
+                    payload.push('\n');
+                }
+                out.push_str(&payload);
+            }
+        }
+
+        cursor = match_end;
+        count += 1;
+        i += pat_lines.len();
     }
 
     if count == 0 {
@@ -374,13 +541,18 @@ fn apply_regex(input: &str, patch: &RegexPatch) -> Option<String> {
     Some(out)
 }
 
-fn apply_copy(input: &str, patch: &CopyPatch, mod_root: &Path) -> Option<String> {
+fn apply_copy(
+    input: &str,
+    patch: &CopyPatch,
+    mod_root: &Path,
+    vars: &HashMap<String, String>,
+) -> Option<String> {
     let mut combined = String::new();
     for src in &patch.sources {
         let rel = normalize_path(src);
         let path = mod_root.join(rel);
         if let Ok(raw) = fs::read_to_string(path) {
-            let content = normalize_text(&raw);
+            let content = interpolate_vars(&normalize_text(&raw), vars);
             if !combined.is_empty() {
                 combined.push('\n');
             }
@@ -616,6 +788,67 @@ times = 1
         let crlf_input = "local x = 1\r\nlocal y = 2\r\n";
         let out = patcher.apply("Main", crlf_input).unwrap();
         assert!(out.contains("local z = 3"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn vars_interpolation_and_trimmed_line_pattern_matching() {
+        let tmp = std::env::temp_dir().join(format!("lovely_vars_{}", std::process::id()));
+        let mod_dir = tmp.join("VarsMod");
+        fs::create_dir_all(&mod_dir).unwrap();
+        fs::write(mod_dir.join("header.lua"), "local h = {{lovely:env}}.init()").unwrap();
+        fs::write(
+            mod_dir.join("lovely.toml"),
+            r#"
+[manifest]
+priority = 0
+
+[vars]
+env = "rom.mods['VarsMod'].lovely_env"
+
+[[patches]]
+[patches.copy]
+target = "KeepsakeLogic.lua"
+position = "prepend"
+sources = ["header.lua"]
+
+[[patches]]
+[patches.pattern]
+target = "KeepsakeLogic.lua"
+pattern = '''
+local a = 1
+    local b = 2
+    '''
+position = "at"
+payload = '''
+local t = {{1, 2}}
+{{lovely:env}}.apply(t)
+'''
+match_indent = true
+times = 1
+
+[[patches]]
+[patches.regex]
+target = "KeepsakeLogic.lua"
+pattern = 'local flag = false'
+position = "after"
+payload = "\nlocal extra = {{ lovely:env }}.check()"
+times = 1
+"#,
+        )
+        .unwrap();
+
+        let patcher = LovelyPatcher::from_plugins_dir(&tmp);
+        assert_eq!(patcher.patch_count(), 3);
+
+        let input = "function Test()\n\t\tlocal a = 1\n\t\tlocal b = 2\n\tlocal flag = false\nend\n";
+        let out = patcher.apply("KeepsakeLogic.lua", input).unwrap();
+        assert!(!out.contains("{{lovely:"));
+        assert!(!out.contains("{{ lovely:"));
+        assert!(out.contains("local h = rom.mods['VarsMod'].lovely_env.init()"));
+        assert!(out.contains("\t\tlocal t = {{1, 2}}\n\t\trom.mods['VarsMod'].lovely_env.apply(t)\n"));
+        assert!(out.contains("local extra = rom.mods['VarsMod'].lovely_env.check()"));
 
         let _ = fs::remove_dir_all(&tmp);
     }
