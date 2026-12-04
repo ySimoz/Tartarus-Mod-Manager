@@ -5,7 +5,7 @@
 <h1 align="center">Tartarus Mod Manager</h1>
 
 <p align="center">
-  Native macOS mod manager and arm64 mod loader for <strong>Hades II</strong>.
+  Native macOS mod manager for <strong>Hades II</strong>
 </p>
 
 ## Features
