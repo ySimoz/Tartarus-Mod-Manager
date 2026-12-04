@@ -14,6 +14,14 @@ enum TartarusTheme {
     static var appVersion: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.0"
     }
+
+    static var appVersionDisplay: String {
+        #if DEBUG
+        return "v\(appVersion) · Debug"
+        #else
+        return "v\(appVersion)"
+        #endif
+    }
 }
 
 struct TartarusGlassContainer<Content: View>: View {
@@ -360,7 +368,7 @@ private struct MainSidebarView: View {
 
             Spacer(minLength: 4)
 
-            Text("v\(TartarusTheme.appVersion)")
+            Text(TartarusTheme.appVersionDisplay)
                 .font(.system(size: 12, weight: .regular).monospacedDigit())
                 .foregroundStyle(.secondary)
         }
