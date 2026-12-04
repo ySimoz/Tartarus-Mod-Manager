@@ -33,6 +33,49 @@
 - **Direct & Steam launch modes:** Launch vanilla (`Launch vanilla`) or modded (`Launch modded`) right from the dock, or configure Steam once so modded launches go through Steam while clicking Play inside Steam stays vanilla.
 - **Live Console:** Tails loader output, game logs, and surfaced Lua/plugin errors in real time.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph UI["SwiftUI Manager (TartarusManager.app)"]
+        Views["Views: Installed Mods / Thunderstore / Console / Settings"]
+        Store["AppStore (@Observable)"]
+        Views --> Store
+    end
+
+    subgraph Backend["Manager Backend (Core/)"]
+        TS["ThunderstoreAPI & ImageCache"]
+        Compat["ModCompatibility & ProfileManager"]
+        Patch["BinaryPatcher (ad-hoc codesign + SHA-256 backup)"]
+        Launch["GameLauncher (Direct Process or steam-launch.sh)"]
+        Store --> TS
+        Store --> Compat
+        Store --> Patch
+        Store --> Launch
+    end
+
+    Disk[("Profiles/<Profile>/\nplugins, config, plugins_data")]
+    TS --> Compat
+    Compat --> Disk
+
+    subgraph Game["Hades II (arm64) + libHell2Modding.dylib"]
+        Entry["DYLD_INSERT_LIBRARIES -> main.mm"]
+        MachO["macho_scanner + Dobby Hooks\n(luaL_loadbufferx, FileStreamOpen)"]
+        Lua["lovely-lib (Rust) + rom_env (ENVY, SJSON, LPeg, .pkg)"]
+        Metal["metal_hooks (CAMetalLayer / presentDrawable) + Dear ImGui"]
+        Entry --> MachO --> Lua --> Metal
+    end
+
+    Launch -- "DYLD_INSERT_LIBRARIES + HELL2MODDING_PROFILE_DIR" --> Entry
+    Disk -- "Mods, lovely.toml, configs" --> Lua
+    Game -- "stdout/stderr + loader.log" --> Views
+```
+
+- **UI & State (`Manager/TartarusManager/Views`, `Core/AppStore.swift`):** SwiftUI `NavigationSplitView` app backed by a single `@Observable` `AppStore` driving **Installed mods**, **Thunderstore**, **Console**, and **Settings**, plus the floating launch dock.
+- **Thunderstore & Profiles (`Core/ThunderstoreAPI.swift`, `ModCompatibility.swift`, `ProfileManager.swift`):** Fetches Thunderstore package feeds and READMEs, checks `.zip` entries for Windows binaries (`.dll`/`.exe`) and zip-slip/symlink issues before extraction, and installs mods into isolated `Profiles/<Profile>/` directories.
+- **Binary Patch & Launch (`Core/BinaryPatcher.swift`, `GameLauncher.swift`):** Stores a SHA-256 verified vanilla backup of `Hades II`, ad-hoc signs the binary so `DYLD_INSERT_LIBRARIES` is permitted, and launches either directly or via `steam-launch.sh` (keeping direct Steam launches vanilla) while tailing `Logs/loader.log`.
+- **Native Loader (`Loader/src/`):** `macho_scanner` locates Lua 5.2 and engine symbols in memory; `Dobby` hooks `luaL_loadbufferx` and `FileStreamOpen` to apply `lovely-lib` patches, load plugins into isolated `_ENV` / `_PLUGIN` tables, and redirect `.sjson`/`.pkg` reads; `metal_hooks` swizzles Metal presentation to render the `Dear ImGui` overlay (`Mods`, `Windows`, `Theme`) on top of the game frame.
+
 ## Mod Compatibility
 
 > [!WARNING]
