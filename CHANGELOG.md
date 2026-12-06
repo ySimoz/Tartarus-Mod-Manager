@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2] - 2026-12-06
+
+### Added
+- **Home screen (`HomeView`):** Minimal default launch view featuring the emerald flame tile, **Tartarus Manager** heading, and **Launch vanilla** / **Launch modded** (or **Stop game**) controls, with the bottom Launch Dock hidden on Home.
+- **Ember Ignition & arrival animation:** One-shot startup splash with rising emerald embers handing off seamlessly to a traveling giant flame outline and **Staggered Rise** UI emergence (with `Reduce Motion` fallback and tap/`Esc` skip).
+- **Shared Mod Library (`StoredMod`):** Downloads and stores mods once in the shared library so multiple profiles can clone and toggle them independently without re-downloading, with in-app library adding and Settings management (**Reveal in Finder**, **Clean up unused**).
+
 ## [0.1.1] - 2026-12-04
 
 ### Added
