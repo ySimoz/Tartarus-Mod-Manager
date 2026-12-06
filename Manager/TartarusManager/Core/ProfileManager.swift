@@ -7,6 +7,7 @@ enum ProfileManagerError: LocalizedError {
     case zipExtractionFailed(String)
     case unsafeArchive(String)
     case unsafePath(String)
+    case storedModNotFound(String)
 
     var errorDescription: String? {
         switch self {
@@ -16,6 +17,7 @@ enum ProfileManagerError: LocalizedError {
         case let .zipExtractionFailed(detail): return "Could not extract mod archive: \(detail)"
         case let .unsafeArchive(detail): return "Mod archive rejected for safety: \(detail)"
         case let .unsafePath(detail): return "Unsafe path rejected: \(detail)"
+        case let .storedModNotFound(detail): return "Mod not found in shared library: \(detail)"
         }
     }
 }
@@ -48,6 +50,35 @@ actor ProfileManager {
 
     private var profilesRoot: URL {
         baseDirectory.appendingPathComponent("Profiles", isDirectory: true)
+    }
+
+    private var storeRoot: URL {
+        baseDirectory.appendingPathComponent("Store", isDirectory: true)
+    }
+
+    func storeDirectory() throws -> URL {
+        try fm.createDirectory(at: storeRoot, withIntermediateDirectories: true)
+        return storeRoot
+    }
+
+    nonisolated static func storeFolderName(modID: String, version: String) -> String {
+        var safeVersion = sanitizePathComponent(version)
+        if safeVersion.count > 32 {
+            safeVersion = String(safeVersion.prefix(32))
+        }
+        let suffix = "@\(safeVersion)"
+        var safeID = sanitizePathComponent(modID)
+        let maxIDLength = max(16, 128 - suffix.count)
+        if safeID.count > maxIDLength {
+            safeID = String(safeID.prefix(maxIDLength))
+        }
+        return sanitizePathComponent("\(safeID)\(suffix)")
+    }
+
+    private func storeEntryDirectory(modID: String, version: String) throws -> URL {
+        let dir = storeRoot.appendingPathComponent(Self.storeFolderName(modID: modID, version: version), isDirectory: true)
+        try Self.assertContained(dir, inside: storeRoot)
+        return dir
     }
 
     func loadProfiles() throws -> [ModProfile] {
@@ -147,6 +178,7 @@ actor ProfileManager {
         }
         try Self.assertContained(dir, inside: profilesRoot)
         try fm.removeItem(at: dir)
+        _ = try? pruneUnreferencedStoreEntries()
     }
 
     func profileDirectory(for id: UUID) throws -> URL {
@@ -177,11 +209,19 @@ actor ProfileManager {
         return map
     }
 
-    func installZip(_ zipURL: URL, into profileID: UUID, metadata: InstalledMod? = nil) throws -> ModProfile {
-        guard let profileDir = try findDirectory(for: profileID) else {
-            throw ProfileManagerError.profileNotFound
+    func hasStoredMod(id: String, version: String) -> Bool {
+        guard let entryDir = try? storeEntryDirectory(modID: id, version: version) else {
+            return false
         }
-        try ensureLayout(at: profileDir)
+        let manifestURL = entryDir.appendingPathComponent("stored_mod.json")
+        let pluginsDir = entryDir.appendingPathComponent("plugins", isDirectory: true)
+        var isDir: ObjCBool = false
+        return fm.fileExists(atPath: manifestURL.path)
+            && fm.fileExists(atPath: pluginsDir.path, isDirectory: &isDir)
+            && isDir.boolValue
+    }
+
+    func storeZip(_ zipURL: URL, metadata: InstalledMod? = nil) throws -> StoredMod {
         try Self.validateZipArchive(at: zipURL)
 
         let tempDir = fm.temporaryDirectory.appendingPathComponent("tartarus-extract-\(UUID().uuidString)", isDirectory: true)
@@ -197,53 +237,116 @@ actor ProfileManager {
         let resolvedMod = metadata ?? parseLocalManifest(in: tempDir, zipURL: zipURL)
         let modFolderName = Self.sanitizePathComponent(resolvedMod.id)
 
+        try fm.createDirectory(at: storeRoot, withIntermediateDirectories: true)
+        let stagingDir = storeRoot.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: stagingDir) }
+
+        let stagedPlugins = stagingDir.appendingPathComponent("plugins", isDirectory: true)
+        let payloadSource = resolvePayloadDirectory(in: tempDir, modFolderName: modFolderName)
+        try fm.copyItem(at: payloadSource, to: stagedPlugins)
+
+        let rootManifest = tempDir.appendingPathComponent("manifest.json")
+        let targetManifest = stagedPlugins.appendingPathComponent("manifest.json")
+        if fm.fileExists(atPath: rootManifest.path), !fm.fileExists(atPath: targetManifest.path) {
+            try? fm.copyItem(at: rootManifest, to: targetManifest)
+        }
+
+        var stagedDataDir: URL?
+        if let dataSource = resolvePluginsDataDirectory(in: tempDir, modFolderName: modFolderName) {
+            let stagedData = stagingDir.appendingPathComponent("plugins_data", isDirectory: true)
+            try fm.copyItem(at: dataSource, to: stagedData)
+            stagedDataDir = stagedData
+        }
+
+        if let configSource = resolveConfigDirectory(in: tempDir) {
+            let stagedConfig = stagingDir.appendingPathComponent("config", isDirectory: true)
+            try copyMissingFiles(from: configSource, to: stagedConfig)
+        }
+
+        let windowsBinaries: [String]?
+        if ModCompatibilityInspector.immediateClassification(for: resolvedMod.id) == nil {
+            var detected = Set(ModCompatibilityInspector.scanDirectoryForWindowsBinaries(at: stagedPlugins))
+            if let stagedDataDir {
+                detected.formUnion(ModCompatibilityInspector.scanDirectoryForWindowsBinaries(at: stagedDataDir))
+            }
+            let sorted = detected.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+            windowsBinaries = sorted.isEmpty ? nil : Array(sorted.prefix(10))
+        } else {
+            windowsBinaries = nil
+        }
+
+        let stored = StoredMod(
+            modID: resolvedMod.id,
+            name: resolvedMod.name,
+            owner: resolvedMod.owner,
+            version: resolvedMod.version,
+            description: resolvedMod.description,
+            dependencies: resolvedMod.dependencies,
+            source: resolvedMod.source,
+            storedAt: Date(),
+            windowsBinaries: windowsBinaries
+        )
+        try saveStoredMod(stored, to: stagingDir)
+
+        let entryDir = try storeEntryDirectory(modID: resolvedMod.id, version: resolvedMod.version)
+        try? fm.removeItem(at: entryDir)
+        try fm.moveItem(at: stagingDir, to: entryDir)
+        return stored
+    }
+
+    func installStoredMod(
+        id: String,
+        version: String,
+        into profileID: UUID,
+        isEnabled: Bool = true
+    ) throws -> ModProfile {
+        guard let profileDir = try findDirectory(for: profileID) else {
+            throw ProfileManagerError.profileNotFound
+        }
+        try ensureLayout(at: profileDir)
+
+        let entryDir = try storeEntryDirectory(modID: id, version: version)
+        let storedManifestURL = entryDir.appendingPathComponent("stored_mod.json")
+        let storedPluginsDir = entryDir.appendingPathComponent("plugins", isDirectory: true)
+        var isPluginsDir: ObjCBool = false
+        guard fm.fileExists(atPath: storedManifestURL.path),
+              fm.fileExists(atPath: storedPluginsDir.path, isDirectory: &isPluginsDir),
+              isPluginsDir.boolValue,
+              let data = try? Data(contentsOf: storedManifestURL),
+              let stored = try? makeDecoder().decode(StoredMod.self, from: data) else {
+            throw ProfileManagerError.storedModNotFound("\(id) \(version)")
+        }
+
+        let modFolderName = Self.sanitizePathComponent(stored.modID)
         let pluginsDir = profileDir.appendingPathComponent("plugins", isDirectory: true)
         let disabledDir = profileDir.appendingPathComponent("plugins_disabled", isDirectory: true)
         let enabledModDir = pluginsDir.appendingPathComponent(modFolderName, isDirectory: true)
         let disabledModDir = disabledDir.appendingPathComponent(modFolderName, isDirectory: true)
-        let targetDir = resolvedMod.isEnabled ? enabledModDir : disabledModDir
+        let targetDir = isEnabled ? enabledModDir : disabledModDir
 
         try Self.assertContained(enabledModDir, inside: pluginsDir)
         try Self.assertContained(disabledModDir, inside: disabledDir)
         try? fm.removeItem(at: enabledModDir)
         try? fm.removeItem(at: disabledModDir)
+        try fm.copyItem(at: storedPluginsDir, to: targetDir)
 
-        let payloadSource = resolvePayloadDirectory(in: tempDir, modFolderName: modFolderName)
-        try fm.copyItem(at: payloadSource, to: targetDir)
-
-        let rootManifest = tempDir.appendingPathComponent("manifest.json")
-        let targetManifest = targetDir.appendingPathComponent("manifest.json")
-        if fm.fileExists(atPath: rootManifest.path), !fm.fileExists(atPath: targetManifest.path) {
-            try? fm.copyItem(at: rootManifest, to: targetManifest)
+        let dataRoot = profileDir.appendingPathComponent("plugins_data", isDirectory: true)
+        let dataTarget = dataRoot.appendingPathComponent(modFolderName, isDirectory: true)
+        try Self.assertContained(dataTarget, inside: dataRoot)
+        try? fm.removeItem(at: dataTarget)
+        let storedDataDir = entryDir.appendingPathComponent("plugins_data", isDirectory: true)
+        if fm.fileExists(atPath: storedDataDir.path) {
+            try fm.copyItem(at: storedDataDir, to: dataTarget)
         }
 
-        var dataTargetDir: URL?
-        if let dataSource = resolvePluginsDataDirectory(in: tempDir, modFolderName: modFolderName) {
-            let dataRoot = profileDir.appendingPathComponent("plugins_data", isDirectory: true)
-            let dataTarget = dataRoot.appendingPathComponent(modFolderName, isDirectory: true)
-            try Self.assertContained(dataTarget, inside: dataRoot)
-            try? fm.removeItem(at: dataTarget)
-            try fm.copyItem(at: dataSource, to: dataTarget)
-            dataTargetDir = dataTarget
-        }
-
-        if let configSource = resolveConfigDirectory(in: tempDir) {
+        let storedConfigDir = entryDir.appendingPathComponent("config", isDirectory: true)
+        if fm.fileExists(atPath: storedConfigDir.path) {
             let configTarget = profileDir.appendingPathComponent("config", isDirectory: true)
-            try copyMissingFiles(from: configSource, to: configTarget)
+            try copyMissingFiles(from: storedConfigDir, to: configTarget)
         }
 
-        var finalMod = resolvedMod
-        if ModCompatibilityInspector.immediateClassification(for: resolvedMod.id) == nil {
-            var detected = Set(ModCompatibilityInspector.scanDirectoryForWindowsBinaries(at: targetDir))
-            if let dataTargetDir {
-                detected.formUnion(ModCompatibilityInspector.scanDirectoryForWindowsBinaries(at: dataTargetDir))
-            }
-            let sorted = detected.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-            finalMod.windowsBinaries = sorted.isEmpty ? nil : Array(sorted.prefix(10))
-        } else {
-            finalMod.windowsBinaries = nil
-        }
-
+        let finalMod = stored.toInstalledMod(isEnabled: isEnabled)
         var profile = try loadProfile(from: profileDir)
         if let idx = profile.mods.firstIndex(where: { $0.id.caseInsensitiveCompare(finalMod.id) == .orderedSame }) {
             profile.mods[idx] = finalMod
@@ -252,7 +355,173 @@ actor ProfileManager {
         }
         profile.mods.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         try save(profile, to: profileDir)
+        _ = try? pruneUnreferencedStoreEntries()
         return profile
+    }
+
+    func installZip(_ zipURL: URL, into profileID: UUID, metadata: InstalledMod? = nil) throws -> ModProfile {
+        guard try findDirectory(for: profileID) != nil else {
+            throw ProfileManagerError.profileNotFound
+        }
+        let stored = try storeZip(zipURL, metadata: metadata)
+        return try installStoredMod(
+            id: stored.modID,
+            version: stored.version,
+            into: profileID,
+            isEnabled: metadata?.isEnabled ?? true
+        )
+    }
+
+    func backfillStoreFromProfiles() throws {
+        guard fm.fileExists(atPath: profilesRoot.path) else { return }
+        try fm.createDirectory(at: storeRoot, withIntermediateDirectories: true)
+
+        let entries = try fm.contentsOfDirectory(
+            at: profilesRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        )
+        let decoder = makeDecoder()
+
+        for dir in entries {
+            let manifestURL = dir.appendingPathComponent("profile.json")
+            guard fm.fileExists(atPath: manifestURL.path),
+                  let data = try? Data(contentsOf: manifestURL),
+                  let profile = try? decoder.decode(ModProfile.self, from: data) else {
+                continue
+            }
+
+            let pluginsRoot = dir.appendingPathComponent("plugins", isDirectory: true)
+            let disabledRoot = dir.appendingPathComponent("plugins_disabled", isDirectory: true)
+            let dataRoot = dir.appendingPathComponent("plugins_data", isDirectory: true)
+
+            for mod in profile.mods {
+                if hasStoredMod(id: mod.id, version: mod.version) {
+                    continue
+                }
+
+                let modFolderName = Self.sanitizePathComponent(mod.id)
+                let primaryPlugins = (mod.isEnabled ? pluginsRoot : disabledRoot).appendingPathComponent(modFolderName, isDirectory: true)
+                let fallbackPlugins = (mod.isEnabled ? disabledRoot : pluginsRoot).appendingPathComponent(modFolderName, isDirectory: true)
+                let payloadDir: URL
+                if fm.fileExists(atPath: primaryPlugins.path) {
+                    payloadDir = primaryPlugins
+                } else if fm.fileExists(atPath: fallbackPlugins.path) {
+                    payloadDir = fallbackPlugins
+                } else {
+                    continue
+                }
+
+                let stagingDir = storeRoot.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
+                try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+                defer { try? fm.removeItem(at: stagingDir) }
+
+                try fm.copyItem(at: payloadDir, to: stagingDir.appendingPathComponent("plugins", isDirectory: true))
+
+                let dataDir = dataRoot.appendingPathComponent(modFolderName, isDirectory: true)
+                if fm.fileExists(atPath: dataDir.path) {
+                    try fm.copyItem(at: dataDir, to: stagingDir.appendingPathComponent("plugins_data", isDirectory: true))
+                }
+
+                let stored = StoredMod(
+                    modID: mod.id,
+                    name: mod.name,
+                    owner: mod.owner,
+                    version: mod.version,
+                    description: mod.description,
+                    dependencies: mod.dependencies,
+                    source: mod.source,
+                    storedAt: mod.installedAt,
+                    windowsBinaries: mod.windowsBinaries
+                )
+                try saveStoredMod(stored, to: stagingDir)
+
+                let entryDir = try storeEntryDirectory(modID: mod.id, version: mod.version)
+                try? fm.removeItem(at: entryDir)
+                try fm.moveItem(at: stagingDir, to: entryDir)
+            }
+        }
+    }
+
+    func listStoredMods() throws -> [StoredMod] {
+        try backfillStoreFromProfiles()
+        guard fm.fileExists(atPath: storeRoot.path) else { return [] }
+
+        let entries = try fm.contentsOfDirectory(
+            at: storeRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        )
+        let decoder = makeDecoder()
+        var mods: [StoredMod] = []
+
+        for dir in entries {
+            let manifestURL = dir.appendingPathComponent("stored_mod.json")
+            let pluginsDir = dir.appendingPathComponent("plugins", isDirectory: true)
+            var isPluginsDir: ObjCBool = false
+            guard fm.fileExists(atPath: manifestURL.path),
+                  fm.fileExists(atPath: pluginsDir.path, isDirectory: &isPluginsDir),
+                  isPluginsDir.boolValue,
+                  let data = try? Data(contentsOf: manifestURL),
+                  let stored = try? decoder.decode(StoredMod.self, from: data) else {
+                continue
+            }
+            mods.append(stored)
+        }
+
+        return mods.sorted { lhs, rhs in
+            let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+            if nameOrder != .orderedSame {
+                return nameOrder == .orderedAscending
+            }
+            if lhs.version.caseInsensitiveCompare(rhs.version) != .orderedSame {
+                return ModUpdate.isNewerVersion(lhs.version, than: rhs.version)
+            }
+            return lhs.id < rhs.id
+        }
+    }
+
+    @discardableResult
+    func pruneUnreferencedStoreEntries() throws -> Int {
+        guard fm.fileExists(atPath: storeRoot.path) else { return 0 }
+
+        var referenced: Set<String> = []
+        if fm.fileExists(atPath: profilesRoot.path) {
+            let profileDirs = try fm.contentsOfDirectory(
+                at: profilesRoot,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            )
+            let decoder = makeDecoder()
+            for dir in profileDirs {
+                let manifestURL = dir.appendingPathComponent("profile.json")
+                guard fm.fileExists(atPath: manifestURL.path) else { continue }
+                guard let data = try? Data(contentsOf: manifestURL),
+                      let profile = try? decoder.decode(ModProfile.self, from: data) else {
+                    // Fail closed so corrupt/unreadable profile metadata never causes store deletion.
+                    return 0
+                }
+                for mod in profile.mods {
+                    referenced.insert(Self.storeFolderName(modID: mod.id, version: mod.version).lowercased())
+                }
+            }
+        }
+
+        let storeDirs = try fm.contentsOfDirectory(
+            at: storeRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        )
+        var removed = 0
+        for dir in storeDirs {
+            let key = dir.lastPathComponent.lowercased()
+            if !referenced.contains(key) {
+                try Self.assertContained(dir, inside: storeRoot)
+                try fm.removeItem(at: dir)
+                removed += 1
+            }
+        }
+        return removed
     }
 
     func setModEnabled(_ modID: String, enabled: Bool, in profileID: UUID) throws -> ModProfile {
@@ -310,6 +579,7 @@ actor ProfileManager {
         var profile = try loadProfile(from: profileDir)
         profile.mods.removeAll { $0.id.caseInsensitiveCompare(modID) == .orderedSame }
         try save(profile, to: profileDir)
+        _ = try? pruneUnreferencedStoreEntries()
         return profile
     }
 
@@ -360,6 +630,14 @@ actor ProfileManager {
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(profile)
         try data.write(to: dir.appendingPathComponent("profile.json"), options: .atomic)
+    }
+
+    private func saveStoredMod(_ stored: StoredMod, to dir: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(stored)
+        try data.write(to: dir.appendingPathComponent("stored_mod.json"), options: .atomic)
     }
 
     private func makeDecoder() -> JSONDecoder {

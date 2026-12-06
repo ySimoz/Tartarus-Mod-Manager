@@ -200,6 +200,33 @@ struct SettingsView: View {
                     }
                 }
 
+                settingsSection("Mod library") {
+                    settingsRow("Stored mods", value: "\(store.storedMods.count)")
+
+                    if let dir = store.storeDirectory {
+                        hairlineDivider
+                        settingsRow("Location", value: dir.path, monospaced: true)
+                    }
+
+                    hairlineDivider
+
+                    HStack(spacing: 12) {
+                        Button("Reveal in Finder") {
+                            if let dir = store.storeDirectory {
+                                NSWorkspace.shared.activateFileViewerSelecting([dir])
+                            }
+                        }
+                        .disabled(store.storeDirectory == nil)
+
+                        Button("Clean up unused") {
+                            Task { await store.cleanUpModLibrary() }
+                        }
+                        .disabled(store.isBusyModifyingMods || store.isGameRunning)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                }
+
                 settingsSection("Profiles") {
                     ForEach(Array(store.profiles.enumerated()), id: \.element.id) { index, profile in
                         if index > 0 {

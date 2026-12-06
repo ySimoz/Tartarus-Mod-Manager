@@ -70,6 +70,8 @@ extension View {
 
 struct MainSplitView: View {
     @Bindable var store: AppStore
+    var homeArrivalPhase: HomeArrivalPhase = .completed
+    var onHomeOutlineFinished: @MainActor () -> Void = {}
     @State private var showingNewProfileSheet = false
     @State private var newProfileName = ""
     @State private var showingRenameProfileSheet = false
@@ -89,14 +91,25 @@ struct MainSplitView: View {
                 }
             )
         } detail: {
-            MainDetailView(store: store)
-                .overlay(alignment: .bottom) {
+            MainDetailView(
+                store: store,
+                homeArrivalPhase: homeArrivalPhase,
+                onHomeOutlineFinished: onHomeOutlineFinished
+            )
+            .overlay(alignment: .bottom) {
+                if store.destination != .home {
                     LaunchDockView(store: store)
                         .padding(.horizontal, 24)
                         .padding(.bottom, 16)
                 }
+            }
         }
         .navigationSplitViewStyle(.balanced)
+        .onChange(of: store.destination) { _, newDestination in
+            if newDestination != .home, homeArrivalPhase == .animating {
+                onHomeOutlineFinished()
+            }
+        }
         .alert(
             "Action failed",
             isPresented: Binding(
@@ -193,7 +206,7 @@ private struct MainSidebarView: View {
     let onRenameProfile: () -> Void
     let onNewProfile: () -> Void
 
-    private let primaryDestinations: [SidebarDestination] = [.installed, .browse, .console]
+    private let primaryDestinations: [SidebarDestination] = [.home, .installed, .browse, .console]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -383,6 +396,8 @@ private struct MainSidebarView: View {
 
     private func badgeCount(for destination: SidebarDestination) -> Int? {
         switch destination {
+        case .home:
+            return nil
         case .installed:
             return store.activeProfile?.mods.count
         case .browse:
@@ -397,9 +412,17 @@ private struct MainSidebarView: View {
 
 private struct MainDetailView: View {
     @Bindable var store: AppStore
+    let homeArrivalPhase: HomeArrivalPhase
+    let onHomeOutlineFinished: @MainActor () -> Void
 
     var body: some View {
         switch store.destination {
+        case .home:
+            HomeView(
+                store: store,
+                arrivalPhase: homeArrivalPhase,
+                onArrivalOutlineFinished: onHomeOutlineFinished
+            )
         case .installed:
             InstalledModsView(store: store)
         case .browse:

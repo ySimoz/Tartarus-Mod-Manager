@@ -6,6 +6,7 @@ struct InstalledModsView: View {
     @State private var searchText = ""
     @State private var isDropTargeted = false
     @State private var showingImporter = false
+    @State private var showingLibrarySheet = false
     @State private var modPendingRemoval: InstalledMod?
     @State private var modShowingDetails: InstalledMod?
 
@@ -63,6 +64,14 @@ struct InstalledModsView: View {
                 .help("Check for mod updates")
 
                 Button {
+                    showingLibrarySheet = true
+                } label: {
+                    Label("Add from library", systemImage: "books.vertical")
+                }
+                .disabled(store.storedMods.isEmpty || store.isGameRunning)
+                .help(store.storedMods.isEmpty ? "No mods in shared library yet" : "Add mods from shared library")
+
+                Button {
                     showingImporter = true
                 } label: {
                     Label("Import .zip", systemImage: "square.and.arrow.down")
@@ -115,6 +124,9 @@ struct InstalledModsView: View {
         }
         .sheet(item: $modShowingDetails) { mod in
             InstalledModDetailSheet(store: store, mod: mod)
+        }
+        .sheet(isPresented: $showingLibrarySheet) {
+            SharedLibrarySheet(store: store)
         }
     }
 
@@ -471,6 +483,14 @@ struct InstalledModsView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(TartarusTheme.accent)
 
+                if !store.storedMods.isEmpty {
+                    Button("Add from library") {
+                        showingLibrarySheet = true
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(store.isGameRunning)
+                }
+
                 Button("Import .zip") {
                     showingImporter = true
                 }
@@ -753,5 +773,146 @@ private struct InstalledModDetailSheet: View {
             return nil
         }
         return url
+    }
+}
+
+private struct SharedLibrarySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var store: AppStore
+    @State private var searchText = ""
+
+    private var filteredMods: [StoredMod] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return store.storedMods }
+        return store.storedMods.filter {
+            $0.name.localizedCaseInsensitiveContains(query)
+                || $0.owner.localizedCaseInsensitiveContains(query)
+                || $0.modID.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    var body: some View {
+        let installedByID: [String: InstalledMod] = Dictionary(
+            uniqueKeysWithValues: (store.activeProfile?.mods ?? []).map { ($0.id.lowercased(), $0) }
+        )
+        let items = filteredMods
+
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 12) {
+                Text("Mod library")
+                    .font(.title3.weight(.semibold))
+
+                Spacer(minLength: 12)
+
+                Button("Done") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+
+            Rectangle()
+                .fill(TartarusTheme.hairline)
+                .frame(height: 1)
+
+            HStack(spacing: 8) {
+                TextField("Search", text: $searchText)
+                    .textFieldStyle(.roundedBorder)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+
+            Rectangle()
+                .fill(TartarusTheme.hairline)
+                .frame(height: 1)
+
+            if items.isEmpty {
+                Text(store.storedMods.isEmpty ? "No mods in library" : "No matching mods")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(items) { mod in
+                    libraryRow(mod, installed: installedByID[mod.modID.lowercased()])
+                }
+                .listStyle(.inset)
+            }
+        }
+        .frame(minWidth: 540, idealWidth: 620, minHeight: 420, idealHeight: 520)
+        .task {
+            await store.refreshStoredMods()
+        }
+    }
+
+    private func libraryRow(_ mod: StoredMod, installed: InstalledMod?) -> some View {
+        let isExactMatch = installed?.version.caseInsensitiveCompare(mod.version) == .orderedSame
+        let isOtherVersion = installed != nil && !isExactMatch
+        let usedIn = store.profilesUsing(mod).map(\.name)
+        let isAdding = store.addingLibraryModIDs.contains(mod.id)
+
+        return HStack(spacing: 12) {
+            Image(systemName: "shippingbox")
+                .frame(width: 20, height: 20)
+                .foregroundStyle(isExactMatch ? TartarusTheme.accent : .secondary)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text(mod.name)
+                        .font(.body.weight(.medium))
+                        .lineLimit(1)
+
+                    Text("v\(mod.version)")
+                        .font(.caption.monospaced())
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+
+                    if mod.source == .localZip {
+                        Text("Local .zip")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if !mod.detectedWindowsBinaries.isEmpty {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(TartarusTheme.softDanger)
+                            .help("Contains Windows binaries: \(mod.detectedWindowsBinaries.joined(separator: ", "))")
+                    }
+                }
+
+                HStack(spacing: 4) {
+                    Text(mod.owner)
+                    if !usedIn.isEmpty {
+                        Text("· Used in \(usedIn.joined(separator: ", "))")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
+
+            Spacer(minLength: 12)
+
+            if isExactMatch {
+                Text("Installed")
+                    .font(.caption)
+                    .foregroundStyle(TartarusTheme.accent)
+            } else if isAdding {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(width: 20, height: 20)
+            } else {
+                Button(isOtherVersion ? "Switch to v\(mod.version)" : "Add") {
+                    Task { await store.installFromLibrary(mod) }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .tint(TartarusTheme.accent)
+                .disabled(store.isBusyModifyingMods || store.isGameRunning)
+                .help(store.isGameRunning ? "Stop the game before modifying mods" : "Add to active profile")
+            }
+        }
+        .padding(.vertical, 4)
     }
 }

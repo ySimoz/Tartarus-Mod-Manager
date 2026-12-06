@@ -2,6 +2,7 @@ import Foundation
 import Observation
 
 enum SidebarDestination: String, CaseIterable, Identifiable, Hashable {
+    case home
     case installed
     case browse
     case console
@@ -11,6 +12,7 @@ enum SidebarDestination: String, CaseIterable, Identifiable, Hashable {
 
     var title: String {
         switch self {
+        case .home: return "Home"
         case .installed: return "Installed mods"
         case .browse: return "Thunderstore"
         case .console: return "Console"
@@ -20,6 +22,7 @@ enum SidebarDestination: String, CaseIterable, Identifiable, Hashable {
 
     var systemImage: String {
         switch self {
+        case .home: return "house"
         case .installed: return "shippingbox"
         case .browse: return "arrow.down.circle"
         case .console: return "terminal"
@@ -31,10 +34,12 @@ enum SidebarDestination: String, CaseIterable, Identifiable, Hashable {
 @MainActor
 @Observable
 final class AppStore {
-    var destination: SidebarDestination = .installed
+    var destination: SidebarDestination = .home
     var profiles: [ModProfile] = []
     var activeProfileID: UUID?
     private(set) var profileDirectories: [UUID: URL] = [:]
+    var storedMods: [StoredMod] = []
+    private(set) var storeDirectory: URL?
 
     var gameInstallation: GameInstallation?
     var patchStatus: BinaryPatcher.PatchStatus?
@@ -50,6 +55,8 @@ final class AppStore {
     var lastUpdateCheckDate: Date?
     var installingPackageID: String?
     var isRepairingDependencies = false
+    var isAddingFromLibrary = false
+    var addingLibraryModIDs: Set<String> = []
     var setupBannerDismissed = false
     var showingInitialSetupPrompt = false
     var isRunningInitialSetup = false
@@ -138,7 +145,7 @@ final class AppStore {
     }
 
     var isBusyModifyingMods: Bool {
-        installingPackageID != nil || isRepairingDependencies || isUpdatingMods
+        installingPackageID != nil || isRepairingDependencies || isUpdatingMods || isAddingFromLibrary
     }
 
     var needsFirstLaunchSetup: Bool {
@@ -216,6 +223,20 @@ final class AppStore {
         profileDirectories = (try? await profileManager.profileDirectories()) ?? [:]
     }
 
+    func refreshStoredMods() async {
+        storedMods = (try? await profileManager.listStoredMods()) ?? []
+        storeDirectory = try? await profileManager.storeDirectory()
+    }
+
+    func profilesUsing(_ storedMod: StoredMod) -> [ModProfile] {
+        profiles.filter { profile in
+            profile.mods.contains {
+                $0.id.caseInsensitiveCompare(storedMod.modID) == .orderedSame
+                    && $0.version.caseInsensitiveCompare(storedMod.version) == .orderedSame
+            }
+        }
+    }
+
     var steamLaunchOption: String {
         GameLauncher.steamLaunchOption()
     }
@@ -252,6 +273,7 @@ final class AppStore {
                 activeProfileID = loaded.first?.id
             }
             await refreshProfileDirectories()
+            await refreshStoredMods()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -263,6 +285,7 @@ final class AppStore {
             profiles.append(created)
             activeProfileID = created.id
             await refreshProfileDirectories()
+            await refreshStoredMods()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -280,6 +303,7 @@ final class AppStore {
                 profiles[idx] = updated
             }
             await refreshProfileDirectories()
+            await refreshStoredMods()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -536,6 +560,7 @@ final class AppStore {
                 updatedProfile = try await installResolvedItem(item, into: profile.id)
             }
             replaceProfile(updatedProfile)
+            await refreshStoredMods()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -665,6 +690,7 @@ final class AppStore {
         }
 
         if updatedCount > 0 {
+            await refreshStoredMods()
             appendLog(LogEntry(stream: .system, message: updatedCount == 1 ? "Updated 1 mod" : "Updated \(updatedCount) mods"))
         }
         if !failures.isEmpty && !triggeredAutomatically {
@@ -725,6 +751,7 @@ final class AppStore {
             }
 
             replaceProfile(updatedProfile)
+            await refreshStoredMods()
             if !unresolved.isEmpty {
                 errorMessage = "Could not find dependencies on Thunderstore: \(unresolved.joined(separator: ", "))"
             }
@@ -735,6 +762,15 @@ final class AppStore {
     }
 
     private func installResolvedItem(_ item: ResolvedInstallItem, into profileID: UUID, isEnabled: Bool = true) async throws -> ModProfile {
+        if await profileManager.hasStoredMod(id: item.package.fullName, version: item.version.versionNumber) {
+            appendLog(LogEntry(stream: .system, message: "Installing \(item.package.fullName) \(item.version.versionNumber) from shared library"))
+            return try await profileManager.installStoredMod(
+                id: item.package.fullName,
+                version: item.version.versionNumber,
+                into: profileID,
+                isEnabled: isEnabled
+            )
+        }
         appendLog(LogEntry(stream: .system, message: "Downloading \(item.package.fullName) \(item.version.versionNumber)"))
         let zipURL = try await thunderstore.downloadPackage(item)
         let metadata = InstalledMod(
@@ -748,7 +784,97 @@ final class AppStore {
             installedAt: Date(),
             source: .thunderstore
         )
-        return try await profileManager.installZip(zipURL, into: profileID, metadata: metadata)
+        let updated = try await profileManager.installZip(zipURL, into: profileID, metadata: metadata)
+        try? FileManager.default.removeItem(at: zipURL)
+        return updated
+    }
+
+    func installFromLibrary(_ storedMod: StoredMod) async {
+        guard let profile = activeProfile, !isBusyModifyingMods else { return }
+        if isGameRunning {
+            errorMessage = "Stop the game before modifying mods"
+            return
+        }
+
+        isAddingFromLibrary = true
+        addingLibraryModIDs.insert(storedMod.id)
+        defer {
+            isAddingFromLibrary = false
+            addingLibraryModIDs.remove(storedMod.id)
+        }
+
+        var storedByID: [String: StoredMod] = [:]
+        for item in storedMods {
+            let key = item.modID.lowercased()
+            if storedByID[key] == nil {
+                storedByID[key] = item
+            }
+        }
+        let installedIDs = Set(profile.mods.map { $0.id.lowercased() })
+
+        var toInstall: [StoredMod] = []
+        var visited: Set<String> = []
+        var visiting: Set<String> = []
+
+        func visit(_ candidate: StoredMod, isRoot: Bool) {
+            let key = candidate.modID.lowercased()
+            if ThunderstoreAPI.nativeProvidedPackages.contains(key) || visited.contains(key) || visiting.contains(key) {
+                return
+            }
+            if !isRoot && installedIDs.contains(key) {
+                visited.insert(key)
+                return
+            }
+            visiting.insert(key)
+            for rawDep in candidate.dependencies {
+                guard let spec = DependencySpec.parse(rawDep) else { continue }
+                let depKey = spec.fullName.lowercased()
+                guard !ThunderstoreAPI.nativeProvidedPackages.contains(depKey),
+                      !installedIDs.contains(depKey),
+                      let depStored = storedByID[depKey] else {
+                    continue
+                }
+                visit(depStored, isRoot: false)
+            }
+            visiting.remove(key)
+            visited.insert(key)
+            toInstall.append(candidate)
+        }
+
+        visit(storedMod, isRoot: true)
+
+        do {
+            var updatedProfile = profile
+            for item in toInstall {
+                updatedProfile = try await profileManager.installStoredMod(
+                    id: item.modID,
+                    version: item.version,
+                    into: profile.id,
+                    isEnabled: true
+                )
+            }
+            replaceProfile(updatedProfile)
+            await refreshStoredMods()
+            let depCount = max(0, toInstall.count - 1)
+            let depSuffix = depCount == 0 ? "" : (depCount == 1 ? " (+1 dependency)" : " (+\(depCount) dependencies)")
+            appendLog(LogEntry(stream: .system, message: "Added \(storedMod.name) v\(storedMod.version) from shared library\(depSuffix)"))
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func cleanUpModLibrary() async {
+        guard !isBusyModifyingMods && !isGameRunning else { return }
+        let removedStore = (try? await profileManager.pruneUnreferencedStoreEntries()) ?? 0
+        let removedZips = await thunderstore.clearDownloadCache()
+        await refreshStoredMods()
+        let total = removedStore + removedZips
+        if total == 0 {
+            appendLog(LogEntry(stream: .system, message: "Mod library is already clean"))
+        } else {
+            let unit = total == 1 ? "item" : "items"
+            appendLog(LogEntry(stream: .system, message: "Cleaned up \(total) unused \(unit) from mod library"))
+        }
     }
 
     func importLocalZip(_ zipURL: URL) async {
@@ -760,6 +886,7 @@ final class AppStore {
         do {
             let updated = try await profileManager.installZip(zipURL, into: profile.id, metadata: nil)
             replaceProfile(updated)
+            await refreshStoredMods()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -780,6 +907,7 @@ final class AppStore {
         do {
             let updated = try await profileManager.removeMod(mod.id, from: profile.id)
             replaceProfile(updated)
+            await refreshStoredMods()
         } catch {
             errorMessage = error.localizedDescription
         }

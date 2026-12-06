@@ -181,6 +181,39 @@ struct InstalledMod: Codable, Identifiable, Sendable, Hashable {
     }
 }
 
+struct StoredMod: Codable, Identifiable, Sendable, Hashable {
+    let modID: String
+    let name: String
+    let owner: String
+    let version: String
+    let description: String
+    let dependencies: [String]
+    let source: ModSource
+    let storedAt: Date
+    var windowsBinaries: [String]? = nil
+
+    var id: String { "\(modID.lowercased())@\(version.lowercased())" }
+
+    var detectedWindowsBinaries: [String] {
+        windowsBinaries ?? []
+    }
+
+    func toInstalledMod(isEnabled: Bool = true, installedAt: Date = Date()) -> InstalledMod {
+        InstalledMod(
+            id: modID,
+            name: name,
+            owner: owner,
+            version: version,
+            description: description,
+            isEnabled: isEnabled,
+            dependencies: dependencies,
+            installedAt: installedAt,
+            source: source,
+            windowsBinaries: windowsBinaries
+        )
+    }
+}
+
 enum ModUpdateMode: String, CaseIterable, Identifiable, Sendable {
     case manual
     case automatic

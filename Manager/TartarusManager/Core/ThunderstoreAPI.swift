@@ -187,6 +187,25 @@ actor ThunderstoreAPI {
         return destination
     }
 
+    @discardableResult
+    func clearDownloadCache() -> Int {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: downloadsDirectory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+        var removed = 0
+        for file in entries where file.pathExtension.lowercased() == "zip" {
+            if (try? fm.removeItem(at: file)) != nil {
+                removed += 1
+            }
+        }
+        return removed
+    }
+
     /// Recursively resolves dependencies in topological order (dependencies before dependents), skipping Windows-only loaders.
     static func resolveDependencies(
         for target: ThunderstorePackage,

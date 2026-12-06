@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import TartarusManager
 
@@ -902,6 +903,7 @@ final class TartarusManagerTests: XCTestCase {
 
     @MainActor
     func testLaunchDockDefaultExpandedState() {
+        XCTAssertFalse(LaunchDockView.defaultExpandedState(for: .home))
         XCTAssertTrue(LaunchDockView.defaultExpandedState(for: .installed))
         XCTAssertFalse(LaunchDockView.defaultExpandedState(for: .browse))
         XCTAssertFalse(LaunchDockView.defaultExpandedState(for: .console))
@@ -1204,6 +1206,221 @@ final class TartarusManagerTests: XCTestCase {
         )
     }
 
+    func testSharedStoreClonesAcrossProfilesAndIsolatesMutations() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("tartarus-store-clone-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let manager = ProfileManager(baseDirectory: tempRoot)
+        let initial = try await manager.loadProfiles()
+        let profileA = try XCTUnwrap(initial.first)
+        let profileADir = try await manager.profileDirectory(for: profileA.id)
+
+        let zipURL = try makeTestModZip(
+            in: tempRoot,
+            owner: "Tester",
+            name: "SharedMod",
+            version: "1.0.0",
+            luaBody: "return 'v1'",
+            dataPayload: Data("ORIGINAL_DATA".utf8),
+            configBody: "enabled = true\n"
+        )
+
+        let installedA = try await manager.installZip(zipURL, into: profileA.id, metadata: nil)
+        XCTAssertEqual(installedA.mods.count, 1)
+
+        let hasStored = await manager.hasStoredMod(id: "Tester-SharedMod", version: "1.0.0")
+        XCTAssertTrue(hasStored)
+        let storedList = try await manager.listStoredMods()
+        XCTAssertEqual(storedList.map(\.id), ["tester-sharedmod@1.0.0"])
+
+        // Mutate Profile A's config and plugins_data; Profile B must receive clean original payloads.
+        let profileAConfig = profileADir.appendingPathComponent("config/SharedMod.toml")
+        let profileAData = profileADir.appendingPathComponent("plugins_data/Tester-SharedMod/asset.pkg")
+        try "enabled = false\n".write(to: profileAConfig, atomically: true, encoding: .utf8)
+        try Data("MUTATED_DATA".utf8).write(to: profileAData)
+
+        let profileB = try await manager.createProfile(name: "Speedrun")
+        let profileBDir = try await manager.profileDirectory(for: profileB.id)
+        let installedB = try await manager.installStoredMod(id: "Tester-SharedMod", version: "1.0.0", into: profileB.id)
+        XCTAssertEqual(installedB.mods.map(\.id), ["Tester-SharedMod"])
+
+        XCTAssertEqual(
+            try String(contentsOf: profileBDir.appendingPathComponent("plugins/Tester-SharedMod/main.lua"), encoding: .utf8),
+            "return 'v1'"
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: profileBDir.appendingPathComponent("plugins_data/Tester-SharedMod/asset.pkg")),
+            Data("ORIGINAL_DATA".utf8)
+        )
+        XCTAssertEqual(
+            try String(contentsOf: profileBDir.appendingPathComponent("config/SharedMod.toml"), encoding: .utf8),
+            "enabled = true\n"
+        )
+
+        // Profile A's edits remain untouched.
+        XCTAssertEqual(try String(contentsOf: profileAConfig, encoding: .utf8), "enabled = false\n")
+        XCTAssertEqual(try Data(contentsOf: profileAData), Data("MUTATED_DATA".utf8))
+    }
+
+    func testSharedStorePrunesUnreferencedVersionsOnRemoveUpgradeAndDelete() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("tartarus-store-prune-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let manager = ProfileManager(baseDirectory: tempRoot)
+        let initialProfiles = try await manager.loadProfiles()
+        let profileA = try XCTUnwrap(initialProfiles.first)
+        let profileB = try await manager.createProfile(name: "Alt")
+
+        let zipV1 = try makeTestModZip(
+            in: tempRoot,
+            owner: "Tester",
+            name: "ModA",
+            version: "1.0.0",
+            luaBody: "return 1"
+        )
+        let zipV2 = try makeTestModZip(
+            in: tempRoot,
+            owner: "Tester",
+            name: "ModA",
+            version: "2.0.0",
+            luaBody: "return 2"
+        )
+
+        _ = try await manager.installZip(zipV1, into: profileA.id, metadata: nil)
+        _ = try await manager.installStoredMod(id: "Tester-ModA", version: "1.0.0", into: profileB.id)
+
+        // Removing from Profile A keeps v1.0.0 because Profile B still references it.
+        _ = try await manager.removeMod("Tester-ModA", from: profileA.id)
+        let keptAfterRemove = await manager.hasStoredMod(id: "Tester-ModA", version: "1.0.0")
+        XCTAssertTrue(keptAfterRemove)
+
+        // Upgrading Profile B to v2.0.0 prunes v1.0.0 and stores v2.0.0.
+        _ = try await manager.installZip(zipV2, into: profileB.id, metadata: nil)
+        let hasV1AfterUpgrade = await manager.hasStoredMod(id: "Tester-ModA", version: "1.0.0")
+        let hasV2AfterUpgrade = await manager.hasStoredMod(id: "Tester-ModA", version: "2.0.0")
+        XCTAssertFalse(hasV1AfterUpgrade)
+        XCTAssertTrue(hasV2AfterUpgrade)
+
+        // Deleting Profile B leaves v2.0.0 unreferenced and prunes it.
+        try await manager.deleteProfile(id: profileB.id)
+        let hasV2AfterDelete = await manager.hasStoredMod(id: "Tester-ModA", version: "2.0.0")
+        XCTAssertFalse(hasV2AfterDelete)
+    }
+
+    func testSharedStoreBackfillsLegacyProfiles() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("tartarus-store-backfill-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let defaultDir = tempRoot.appendingPathComponent("Profiles/Default", isDirectory: true)
+        let pluginsDir = defaultDir.appendingPathComponent("plugins/Legacy-Mod", isDirectory: true)
+        let dataDir = defaultDir.appendingPathComponent("plugins_data/Legacy-Mod", isDirectory: true)
+        let configDir = defaultDir.appendingPathComponent("config", isDirectory: true)
+        let disabledDir = defaultDir.appendingPathComponent("plugins_disabled", isDirectory: true)
+        for dir in [pluginsDir, dataDir, configDir, disabledDir] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        try "return 'legacy'".write(to: pluginsDir.appendingPathComponent("main.lua"), atomically: true, encoding: .utf8)
+        try Data("BIN".utf8).write(to: dataDir.appendingPathComponent("data.bin"))
+
+        let legacyMod = InstalledMod(
+            id: "Legacy-Mod",
+            name: "Mod",
+            owner: "Legacy",
+            version: "1.0.0",
+            description: "Old install",
+            isEnabled: true,
+            dependencies: [],
+            installedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            source: .thunderstore
+        )
+        let legacyProfile = ModProfile(
+            id: UUID(),
+            name: "Default",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            mods: [legacyMod]
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let profileData = try encoder.encode(legacyProfile)
+        try profileData.write(to: defaultDir.appendingPathComponent("profile.json"), options: .atomic)
+
+        let manager = ProfileManager(baseDirectory: tempRoot)
+        let stored = try await manager.listStoredMods()
+        XCTAssertEqual(stored.map(\.id), ["legacy-mod@1.0.0"])
+
+        let profileB = try await manager.createProfile(name: "Fresh")
+        let profileBDir = try await manager.profileDirectory(for: profileB.id)
+        let installedB = try await manager.installStoredMod(id: "Legacy-Mod", version: "1.0.0", into: profileB.id)
+        XCTAssertEqual(installedB.mods.map(\.id), ["Legacy-Mod"])
+        XCTAssertEqual(
+            try String(contentsOf: profileBDir.appendingPathComponent("plugins/Legacy-Mod/main.lua"), encoding: .utf8),
+            "return 'legacy'"
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: profileBDir.appendingPathComponent("plugins_data/Legacy-Mod/data.bin")),
+            Data("BIN".utf8)
+        )
+    }
+
+    func testStoreFolderNameSanitization() {
+        let unsafe = ProfileManager.storeFolderName(modID: "../Evil/Mod:Name", version: "../../1.2.3")
+        XCTAssertFalse(unsafe.contains("/"))
+        XCTAssertFalse(unsafe.contains(".."))
+        XCTAssertFalse(unsafe.contains(":"))
+        XCTAssertTrue(unsafe.hasSuffix("@1.2.3"))
+
+        let longID = String(repeating: "A", count: 200)
+        let capped = ProfileManager.storeFolderName(modID: longID, version: "12.34.56")
+        XCTAssertLessThanOrEqual(capped.count, 128)
+        XCTAssertTrue(capped.hasSuffix("@12.34.56"))
+    }
+
+    private func makeTestModZip(
+        in root: URL,
+        owner: String,
+        name: String,
+        version: String,
+        luaBody: String,
+        dataPayload: Data? = nil,
+        configBody: String? = nil
+    ) throws -> URL {
+        let fm = FileManager.default
+        let staging = root.appendingPathComponent("staging-\(UUID().uuidString)", isDirectory: true)
+        let pluginsDir = staging.appendingPathComponent("plugins", isDirectory: true)
+        try fm.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
+
+        let manifestJSON = """
+        {"name": "\(name)", "author": "\(owner)", "version_number": "\(version)", "description": "Test mod", "dependencies": []}
+        """
+        try manifestJSON.write(to: staging.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        try luaBody.write(to: pluginsDir.appendingPathComponent("main.lua"), atomically: true, encoding: .utf8)
+
+        if let dataPayload {
+            let dataDir = staging.appendingPathComponent("plugins_data", isDirectory: true)
+            try fm.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            try dataPayload.write(to: dataDir.appendingPathComponent("asset.pkg"))
+        }
+
+        if let configBody {
+            let cfgDir = staging.appendingPathComponent("config", isDirectory: true)
+            try fm.createDirectory(at: cfgDir, withIntermediateDirectories: true)
+            try configBody.write(to: cfgDir.appendingPathComponent("\(name).toml"), atomically: true, encoding: .utf8)
+        }
+
+        let zipURL = root.appendingPathComponent("\(owner)-\(name)-\(version).zip")
+        let result = try SystemCommand.run("/usr/bin/ditto", arguments: ["-c", "-k", staging.path, zipURL.path])
+        XCTAssertEqual(result.exitCode, 0)
+        return zipURL
+    }
+
     private func makePackage(owner: String, name: String, version: String, deps: [String]) -> ThunderstorePackage {
         let fullName = "\(owner)-\(name)"
         let ver = ThunderstoreVersion(
@@ -1233,5 +1450,93 @@ final class TartarusManagerTests: XCTestCase {
             dateUpdated: "2026-01-01T00:00:00Z",
             versions: [ver]
         )
+    }
+
+    func testTartarusFlameShapeBoundsMatchLogoSVG() {
+        let path = TartarusFlameShape().path(in: CGRect(x: 0, y: 0, width: 240, height: 240))
+        let bounds = path.boundingRect
+
+        XCTAssertEqual(bounds.minX, 50.0, accuracy: 3.0)
+        XCTAssertEqual(bounds.maxX, 190.0, accuracy: 3.0)
+        XCTAssertEqual(bounds.minY, 30.0, accuracy: 3.0)
+        XCTAssertEqual(bounds.maxY, 220.0, accuracy: 3.0)
+    }
+
+    func testStartupAnimationTimingAndFadeAway() {
+        let duration = StartupAnimationMath.ignitionDuration
+        XCTAssertGreaterThanOrEqual(duration, 1.4)
+        XCTAssertLessThanOrEqual(duration, 1.8)
+
+        let startOpacity = StartupAnimationMath.backdropOpacity(at: 0.0, duration: duration)
+        let midOpacity = StartupAnimationMath.backdropOpacity(at: duration * 0.4, duration: duration)
+        let endOpacity = StartupAnimationMath.backdropOpacity(at: duration, duration: duration)
+
+        XCTAssertEqual(startOpacity, 1.0, accuracy: 0.001)
+        XCTAssertEqual(midOpacity, 1.0, accuracy: 0.001)
+        XCTAssertEqual(endOpacity, 0.0, accuracy: 0.001)
+        XCTAssertFalse(endOpacity.isNaN)
+
+        let embers = StartupAnimationMath.emberParticles()
+        XCTAssertFalse(embers.isEmpty)
+        XCTAssertTrue(embers.allSatisfy { !$0.verticalDrift.isNaN && $0.life > 0 && $0.radius > 0 })
+    }
+
+    func testHomeOutlineArrivalTraceLifecycle() {
+        let dur = StartupAnimationMath.homeOutlineDuration
+        let atStart = StartupAnimationMath.outlineTraceTrim(at: 0.0, duration: dur)
+        XCTAssertEqual(atStart.start, 0.0, accuracy: 0.001)
+        XCTAssertEqual(atStart.end, 0.0, accuracy: 0.001)
+        XCTAssertEqual(atStart.opacity, 0.0, accuracy: 0.001)
+
+        let atMid = StartupAnimationMath.outlineTraceTrim(at: 0.65, duration: dur)
+        XCTAssertGreaterThan(atMid.start, 0.0)
+        XCTAssertLessThan(atMid.end, 1.0)
+        XCTAssertGreaterThan(atMid.end, atMid.start)
+        XCTAssertGreaterThan(atMid.opacity, 0.5)
+
+        let atCloseTailErase = StartupAnimationMath.outlineTraceTrim(at: 1.20, duration: dur)
+        XCTAssertEqual(atCloseTailErase.end, 1.0, accuracy: 0.001)
+        XCTAssertGreaterThan(atCloseTailErase.start, 0.0)
+        XCTAssertLessThan(atCloseTailErase.start, 1.0)
+
+        let atEnd = StartupAnimationMath.outlineTraceTrim(at: dur, duration: dur)
+        XCTAssertEqual(atEnd.start, 1.0, accuracy: 0.001)
+        XCTAssertEqual(atEnd.end, 1.0, accuracy: 0.001)
+        XCTAssertEqual(atEnd.opacity, 0.0, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testAppStoreDefaultsToHomeDestination() {
+        let store = AppStore()
+        XCTAssertEqual(store.destination, .home)
+    }
+
+    func testHomeStaggeredRiseStagesAndTiming() {
+        let totalDur = StartupAnimationMath.homeRevealTotalDuration
+        XCTAssertNotEqual(HomeArrivalPhase.waitingForSplash, .completed)
+
+        for t in [0.0, 0.60] {
+            for element in HomeRevealElement.allCases {
+                let motion = StartupAnimationMath.homeElementMotion(element: element, at: t)
+                XCTAssertEqual(motion.opacity, 0.0, accuracy: 0.001)
+            }
+        }
+
+        let tileMid = StartupAnimationMath.homeElementMotion(element: .tile, at: 1.08)
+        let titleMid = StartupAnimationMath.homeElementMotion(element: .title, at: 1.08)
+        let primaryMid = StartupAnimationMath.homeElementMotion(element: .primaryAction, at: 1.08)
+        let secondaryMid = StartupAnimationMath.homeElementMotion(element: .secondaryAction, at: 1.08)
+        XCTAssertGreaterThan(tileMid.opacity, titleMid.opacity)
+        XCTAssertGreaterThan(titleMid.opacity, primaryMid.opacity)
+        XCTAssertGreaterThan(primaryMid.opacity, secondaryMid.opacity)
+        XCTAssertGreaterThan(secondaryMid.opacity, 0.0)
+        XCTAssertGreaterThan(secondaryMid.offsetY, 0.0)
+
+        for element in HomeRevealElement.allCases {
+            let done = StartupAnimationMath.homeElementMotion(element: element, at: totalDur)
+            XCTAssertEqual(done, .resting)
+        }
+
+        XCTAssertEqual(StartupAnimationMath.outlineTraceTrim(at: totalDur).opacity, 0.0, accuracy: 0.001)
     }
 }
