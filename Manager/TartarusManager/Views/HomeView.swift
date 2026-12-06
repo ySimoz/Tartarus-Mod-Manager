@@ -95,64 +95,44 @@ struct HomeView: View {
 
             if store.isGameRunning {
                 applyMotion(
-                    Button {
+                    TartarusLaunchButton(
+                        title: store.isStoppingGame ? "Stopping..." : "Stop game",
+                        systemImage: nil,
+                        role: .primary,
+                        width: 176,
+                        height: 44
+                    ) {
                         Task { await store.stopGame() }
-                    } label: {
-                        Text("Stop game")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(.white)
-                            .frame(width: 176, height: 44)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .fill(TartarusTheme.accent)
-                            )
-                            .contentShape(RoundedRectangle(cornerRadius: 10))
                     }
-                    .buttonStyle(.plain),
+                    .disabled(store.isStoppingGame),
                     motion: primaryMotion
                 )
             } else {
                 HStack(spacing: 12) {
                     applyMotion(
-                        Button {
+                        TartarusLaunchButton(
+                            title: "Launch vanilla",
+                            systemImage: "play.fill",
+                            role: .secondary,
+                            width: 176,
+                            height: 44
+                        ) {
                             Task { await store.launchGame(modded: false) }
-                        } label: {
-                            Label("Launch vanilla", systemImage: "play.fill")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(.primary)
-                                .frame(width: 176, height: 44)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .fill(TartarusTheme.controlFill)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .stroke(TartarusTheme.hairline, lineWidth: 1)
-                                )
-                                .contentShape(RoundedRectangle(cornerRadius: 10))
                         }
-                        .buttonStyle(.plain)
-                        .opacity(launchDisabled ? 0.45 : 1)
                         .disabled(launchDisabled),
                         motion: primaryMotion
                     )
 
                     applyMotion(
-                        Button {
+                        TartarusLaunchButton(
+                            title: "Launch modded",
+                            systemImage: "play.fill",
+                            role: .primary,
+                            width: 176,
+                            height: 44
+                        ) {
                             Task { await store.launchGame(modded: true) }
-                        } label: {
-                            Label("Launch modded", systemImage: "play.fill")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(.white)
-                                .frame(width: 176, height: 44)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .fill(TartarusTheme.accent)
-                                )
-                                .contentShape(RoundedRectangle(cornerRadius: 10))
                         }
-                        .buttonStyle(.plain)
-                        .opacity(moddedDisabled ? 0.45 : 1)
                         .disabled(moddedDisabled),
                         motion: secondaryMotion
                     )

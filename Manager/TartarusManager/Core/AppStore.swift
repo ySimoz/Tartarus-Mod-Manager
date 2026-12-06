@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 
@@ -67,6 +68,7 @@ final class AppStore {
     private(set) var selectedPackageCompatibility: ModCompatibility?
 
     var isGameRunning = false
+    var isStoppingGame = false
     var logs: [LogEntry] = []
     private(set) var errorLogCount = 0
     var errorMessage: String?
@@ -74,6 +76,7 @@ final class AppStore {
     var packageCompatibility: [String: ModCompatibility] = [:]
     private var readmeCache: [String: String] = [:]
     private var compatibilitySweepTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var workspaceObservers: [NSObjectProtocol] = []
 
     var launchMode: LaunchMode {
         didSet {
@@ -134,6 +137,13 @@ final class AppStore {
         }
         hasCompletedInitialSetup = defaults.bool(forKey: Self.hasCompletedInitialSetupKey)
         loaderDylibURL = GameLauncher.resolveDylibURL()
+    }
+
+    deinit {
+        let center = NSWorkspace.shared.notificationCenter
+        for observer in workspaceObservers {
+            center.removeObserver(observer)
+        }
     }
 
     var activeProfile: ModProfile? {
@@ -247,6 +257,7 @@ final class AppStore {
     }
 
     func bootstrap() async {
+        startGameProcessObservation()
         refreshSteamLaunchStatus()
         await reloadProfiles()
         await refreshGameDetection()
@@ -332,6 +343,52 @@ final class AppStore {
         } else {
             patchStatus = nil
         }
+        await refreshRunningGameState()
+    }
+
+    private func startGameProcessObservation() {
+        guard workspaceObservers.isEmpty else { return }
+        let center = NSWorkspace.shared.notificationCenter
+
+        let launchObserver = center.addObserver(
+            forName: NSWorkspace.didLaunchApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if GameLauncher.matchesRunningApplication(app, executableURL: self.gameInstallation?.executableURL) {
+                    self.isGameRunning = true
+                }
+            }
+        }
+
+        let terminateObserver = center.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if GameLauncher.matchesRunningApplication(app, executableURL: self.gameInstallation?.executableURL) {
+                    await self.refreshRunningGameState()
+                }
+            }
+        }
+
+        workspaceObservers = [launchObserver, terminateObserver]
+    }
+
+    func refreshRunningGameState() async {
+        let activeSession = await launcher.hasActiveSession()
+        let hasRunningProcess = await GameLauncher.hasRunningHadesProcess(executableURL: gameInstallation?.executableURL)
+        isGameRunning = activeSession || hasRunningProcess
     }
 
     func setCustomGamePath(_ url: URL) async {
@@ -1014,6 +1071,11 @@ final class AppStore {
             errorMessage = "Hades II installation not detected"
             return
         }
+        if await GameLauncher.hasRunningHadesProcess(executableURL: game.executableURL) {
+            isGameRunning = true
+            errorMessage = GameLauncherError.alreadyRunning.localizedDescription
+            return
+        }
         do {
             let profileDir = try await profileManager.profileDirectory(for: profile.id)
             if modded {
@@ -1042,7 +1104,7 @@ final class AppStore {
                 },
                 onExit: { [weak self] _ in
                     Task { @MainActor in
-                        self?.isGameRunning = false
+                        await self?.refreshRunningGameState()
                     }
                 }
             )
@@ -1053,7 +1115,24 @@ final class AppStore {
     }
 
     func stopGame() async {
-        await launcher.terminate()
+        guard !isStoppingGame else { return }
+        isStoppingGame = true
+        defer { isStoppingGame = false }
+
+        let result = await launcher.terminate(
+            executableURL: gameInstallation?.executableURL,
+            onLog: { [weak self] entry in
+                Task { @MainActor in
+                    self?.appendLog(entry)
+                }
+            }
+        )
+        await refreshRunningGameState()
+
+        if case let .failed(remainingPIDs) = result {
+            let pidList = remainingPIDs.map(String.init).joined(separator: ", ")
+            errorMessage = "Could not stop Hades II (PID \(pidList)). Try Force Quit from Activity Monitor."
+        }
     }
 
     func clearLogs() {

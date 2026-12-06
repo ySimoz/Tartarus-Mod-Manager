@@ -443,7 +443,7 @@ struct LaunchDockView: View {
     private static let morphAnimation: Animation = .easeOut(duration: 0.28)
 
     static func defaultExpandedState(for destination: SidebarDestination) -> Bool {
-        destination == .installed
+        false
     }
 
     init(store: AppStore) {
@@ -521,64 +521,38 @@ struct LaunchDockView: View {
             Spacer(minLength: 12)
 
             if store.isGameRunning {
-                Button {
+                TartarusLaunchButton(
+                    title: store.isStoppingGame ? "Stopping..." : "Stop game",
+                    systemImage: nil,
+                    role: .primary,
+                    width: 168,
+                    height: 40
+                ) {
                     Task { await store.stopGame() }
-                } label: {
-                    Text("Stop game")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .frame(minWidth: 168)
-                        .frame(height: 40)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(TartarusTheme.accent)
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 10))
                 }
-                .buttonStyle(.plain)
+                .disabled(store.isStoppingGame)
             } else {
                 HStack(spacing: 12) {
-                    Button {
+                    TartarusLaunchButton(
+                        title: "Launch vanilla",
+                        systemImage: "play.fill",
+                        role: .secondary,
+                        width: 164,
+                        height: 40
+                    ) {
                         Task { await store.launchGame(modded: false) }
-                    } label: {
-                        Label("Launch vanilla", systemImage: "play.fill")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 14)
-                            .frame(minWidth: 164)
-                            .frame(height: 40)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .fill(TartarusTheme.controlFill)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .stroke(TartarusTheme.hairline, lineWidth: 1)
-                            )
-                            .contentShape(RoundedRectangle(cornerRadius: 10))
                     }
-                    .buttonStyle(.plain)
-                    .opacity(launchDisabled ? 0.45 : 1)
                     .disabled(launchDisabled)
 
-                    Button {
+                    TartarusLaunchButton(
+                        title: "Launch modded",
+                        systemImage: "play.fill",
+                        role: .primary,
+                        width: 164,
+                        height: 40
+                    ) {
                         Task { await store.launchGame(modded: true) }
-                    } label: {
-                        Label("Launch modded", systemImage: "play.fill")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .frame(minWidth: 164)
-                            .frame(height: 40)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .fill(TartarusTheme.accent)
-                            )
-                            .contentShape(RoundedRectangle(cornerRadius: 10))
                     }
-                    .buttonStyle(.plain)
-                    .opacity(moddedDisabled ? 0.45 : 1)
                     .disabled(moddedDisabled)
                 }
             }

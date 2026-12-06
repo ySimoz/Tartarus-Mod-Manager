@@ -6,6 +6,13 @@
 - **Home screen (`HomeView`):** Minimal default launch view featuring the emerald flame tile, **Tartarus Manager** heading, and **Launch vanilla** / **Launch modded** (or **Stop game**) controls, with the bottom Launch Dock hidden on Home.
 - **Ember Ignition & arrival animation:** One-shot startup splash with rising emerald embers handing off seamlessly to a traveling giant flame outline and **Staggered Rise** UI emergence (with `Reduce Motion` fallback and tap/`Esc` skip).
 - **Shared Mod Library (`StoredMod`):** Downloads and stores mods once in the shared library so multiple profiles can clone and toggle them independently without re-downloading, with in-app library adding and Settings management (**Reveal in Finder**, **Clean up unused**).
+- **Launch button Sheen & Lift motion (`LaunchButtonStyle`):** Added hover lift, press feedback, specular sheen sweep, and `Reduce Motion` fallback to launch/stop buttons on Home and in the Launch Dock.
+
+### Changed
+- **Launch Dock default state:** Launch Dock now starts collapsed in its floating bubble on all non-Home tabs (including Installed mods).
+
+### Fixed
+- **Reliable Stop game & live Steam tracking:** Added multi-source Hades II process discovery (`NSWorkspace` / bundle ID, `steam-game.pid`, and process-table path scan), graceful quit with `SIGKILL` escalation when the game ignores `SIGTERM`, live sync for externally-launched or Steam-restarted sessions, and `"Stopping..."` button feedback.
 
 ## [0.1.1] - 2026-12-04
 

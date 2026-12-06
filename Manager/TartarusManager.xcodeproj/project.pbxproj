@@ -27,6 +27,7 @@
 		DE8617069394D73B66922CE0 /* StartupAnimationOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 442770E6667DBE78E99D390C /* StartupAnimationOverlayView.swift */; };
 		DF1B7E1D2C516037DED72A8B /* ImageCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = F89F8240320A5F2B7E29C4EF /* ImageCache.swift */; };
 		E76017A8D084C6FAA64229BF /* ModProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39A0B7B83809BB0D2419B28D /* ModProfile.swift */; };
+		E90A36E1B990B3F08C478519 /* LaunchButtonStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D95A55357D8AD2650CF5F72 /* LaunchButtonStyle.swift */; };
 		EB977784486E2E53AA205245 /* BinaryPatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 241B080C82995CC556BC17E0 /* BinaryPatcher.swift */; };
 		F9A67052D51F0A4ECF405D56 /* GameLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02634BA5617148B667B7BDB7 /* GameLauncher.swift */; };
 		FD5D80FB2F85C6CB71E79E69 /* ThunderstoreAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = F885E576DC1AC4F207064197 /* ThunderstoreAPI.swift */; };
@@ -49,6 +50,7 @@
 		165737C848D296568043193F /* TartarusManagerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TartarusManagerApp.swift; sourceTree = "<group>"; };
 		1BCBB5725A181B00B4707D00 /* TartarusManager.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TartarusManager.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		241B080C82995CC556BC17E0 /* BinaryPatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BinaryPatcher.swift; sourceTree = "<group>"; };
+		2D95A55357D8AD2650CF5F72 /* LaunchButtonStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchButtonStyle.swift; sourceTree = "<group>"; };
 		3560C75C2CDA92BFCAEFD3E7 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		39A0B7B83809BB0D2419B28D /* ModProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModProfile.swift; sourceTree = "<group>"; };
 		442770E6667DBE78E99D390C /* StartupAnimationOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StartupAnimationOverlayView.swift; sourceTree = "<group>"; };
@@ -79,6 +81,7 @@
 				E049DD25799B5CDE81DCB28D /* ConsoleView.swift */,
 				4ABB04C00B086153518F8D88 /* HomeView.swift */,
 				E3E9308C269B0611EF3A64B0 /* InstalledModsView.swift */,
+				2D95A55357D8AD2650CF5F72 /* LaunchButtonStyle.swift */,
 				D90E6DB14A72EDDB4DA081C2 /* MainSplitView.swift */,
 				DDD639B1B96FBA9FB0E678E0 /* MarkdownDocumentView.swift */,
 				3560C75C2CDA92BFCAEFD3E7 /* SettingsView.swift */,
@@ -293,6 +296,7 @@
 				B4600BE99D7B3527D98579C8 /* HomeView.swift in Sources */,
 				DF1B7E1D2C516037DED72A8B /* ImageCache.swift in Sources */,
 				B21870F1E483C67183999384 /* InstalledModsView.swift in Sources */,
+				E90A36E1B990B3F08C478519 /* LaunchButtonStyle.swift in Sources */,
 				4DCFA37F5F0DE3190A06C8E9 /* MainSplitView.swift in Sources */,
 				B1AC4976DCF077E659651F11 /* MarkdownDocumentView.swift in Sources */,
 				FD73C48AAF98B37E2A7337FA /* ModCompatibility.swift in Sources */,

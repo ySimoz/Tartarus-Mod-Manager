@@ -903,11 +903,9 @@ final class TartarusManagerTests: XCTestCase {
 
     @MainActor
     func testLaunchDockDefaultExpandedState() {
-        XCTAssertFalse(LaunchDockView.defaultExpandedState(for: .home))
-        XCTAssertTrue(LaunchDockView.defaultExpandedState(for: .installed))
-        XCTAssertFalse(LaunchDockView.defaultExpandedState(for: .browse))
-        XCTAssertFalse(LaunchDockView.defaultExpandedState(for: .console))
-        XCTAssertFalse(LaunchDockView.defaultExpandedState(for: .settings))
+        for destination in SidebarDestination.allCases {
+            XCTAssertFalse(LaunchDockView.defaultExpandedState(for: destination))
+        }
     }
 
     func testSecurityPathSanitizationAndContainment() throws {
@@ -1538,5 +1536,180 @@ final class TartarusManagerTests: XCTestCase {
         }
 
         XCTAssertEqual(StartupAnimationMath.outlineTraceTrim(at: totalDur).opacity, 0.0, accuracy: 0.001)
+    }
+
+    func testLaunchButtonMotionMetricsStates() {
+        for role in [LaunchButtonRole.secondary, .primary] {
+            let resting = LaunchButtonVisualMetrics.resolve(
+                role: role,
+                isHovered: false,
+                isPressed: false,
+                isEnabled: true,
+                reduceMotion: false
+            )
+            XCTAssertEqual(resting.scale, 1.0, accuracy: 0.001)
+            XCTAssertEqual(resting.offsetY, 0.0, accuracy: 0.001)
+
+            let hovered = LaunchButtonVisualMetrics.resolve(
+                role: role,
+                isHovered: true,
+                isPressed: false,
+                isEnabled: true,
+                reduceMotion: false
+            )
+            XCTAssertGreaterThan(hovered.scale, 1.0)
+            XCTAssertLessThan(hovered.offsetY, 0.0)
+            XCTAssertGreaterThan(hovered.borderHighlight, 0.0)
+
+            let pressed = LaunchButtonVisualMetrics.resolve(
+                role: role,
+                isHovered: true,
+                isPressed: true,
+                isEnabled: true,
+                reduceMotion: false
+            )
+            XCTAssertLessThan(pressed.scale, 1.0)
+
+            let disabled = LaunchButtonVisualMetrics.resolve(
+                role: role,
+                isHovered: true,
+                isPressed: true,
+                isEnabled: false,
+                reduceMotion: false
+            )
+            XCTAssertEqual(disabled, .neutral)
+
+            let reduced = LaunchButtonVisualMetrics.resolve(
+                role: role,
+                isHovered: true,
+                isPressed: false,
+                isEnabled: true,
+                reduceMotion: true
+            )
+            XCTAssertEqual(reduced.scale, 1.0, accuracy: 0.001)
+            XCTAssertEqual(reduced.offsetY, 0.0, accuracy: 0.001)
+            XCTAssertGreaterThan(reduced.borderHighlight, 0.0)
+        }
+    }
+
+    func testHadesProcessPathMatching() {
+        let customExec = "/Users/test/Games/Hades II.app/Contents/MacOS/Hades II"
+        XCTAssertTrue(GameLauncher.matchesHadesExecutablePath(customExec, expectedExecutablePath: customExec))
+        XCTAssertTrue(GameLauncher.matchesHadesExecutablePath(
+            "/Volumes/External/Library/steamapps/common/Hades II.app/Contents/MacOS/Hades II",
+            expectedExecutablePath: nil
+        ))
+        XCTAssertTrue(GameLauncher.matchesHadesExecutablePath(
+            "/tmp/symlink-check/Hades II.app/Contents/MacOS/Hades II",
+            expectedExecutablePath: "/private/tmp/symlink-check/Hades II.app/Contents/MacOS/Hades II"
+        ))
+
+        XCTAssertFalse(GameLauncher.matchesHadesExecutablePath(
+            "/Applications/Steam.app/Contents/MacOS/steam_osx",
+            expectedExecutablePath: customExec
+        ))
+        XCTAssertFalse(GameLauncher.matchesHadesExecutablePath(
+            "/bin/sh",
+            expectedExecutablePath: customExec
+        ))
+        XCTAssertFalse(GameLauncher.matchesHadesExecutablePath(
+            "/Users/test/Hades II Helper",
+            expectedExecutablePath: customExec
+        ))
+    }
+
+    func testTerminateStopsGracefulAndStubbornProcesses() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("tartarus-stop-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let srcURL = tempRoot.appendingPathComponent("mock_hades.c")
+        let mockExec = tempRoot.appendingPathComponent("MockHadesII")
+        let stubSource = """
+        #include <signal.h>
+        #include <string.h>
+        #include <unistd.h>
+        int main(int argc, char **argv) {
+            if (argc > 1 && strcmp(argv[1], "--ignore-term") == 0) {
+                signal(SIGTERM, SIG_IGN);
+            }
+            while (1) { pause(); }
+            return 0;
+        }
+        """
+        try stubSource.write(to: srcURL, atomically: true, encoding: .utf8)
+        let compileResult = try SystemCommand.run("/usr/bin/clang", arguments: ["-O0", "-o", mockExec.path, srcURL.path])
+        XCTAssertEqual(compileResult.exitCode, 0, compileResult.stderr)
+
+        let pidFileURL = tempRoot.appendingPathComponent("steam-game.pid")
+        let stateFileURL = tempRoot.appendingPathComponent("steam-launch-state.env")
+        let launcher = GameLauncher()
+
+        // 1. Detached process that honors SIGTERM (simulating Steam-launched game).
+        let gracefulProc = Process()
+        gracefulProc.executableURL = mockExec
+        gracefulProc.arguments = []
+        try gracefulProc.run()
+        defer {
+            if gracefulProc.isRunning {
+                kill(gracefulProc.processIdentifier, SIGKILL)
+            }
+            gracefulProc.waitUntilExit()
+        }
+
+        try? await Task.sleep(for: .milliseconds(50))
+        let discoveredGraceful = await GameLauncher.runningHadesPIDs(
+            executableURL: mockExec,
+            pidFileURL: pidFileURL,
+            includeWorkspaceLookup: false
+        )
+        XCTAssertTrue(discoveredGraceful.contains(gracefulProc.processIdentifier))
+
+        let gracefulResult = await launcher.terminate(
+            executableURL: mockExec,
+            graceTimeout: .seconds(2),
+            forceTimeout: .seconds(1),
+            pollInterval: .milliseconds(50),
+            pidFileURL: pidFileURL,
+            stateFileURL: stateFileURL,
+            includeWorkspaceLookup: false
+        )
+        XCTAssertEqual(gracefulResult, .stoppedGracefully)
+        gracefulProc.waitUntilExit()
+        XCTAssertFalse(GameLauncher.isProcessAlive(pid: gracefulProc.processIdentifier))
+
+        // 2. Stubborn process ignoring SIGTERM -> must escalate to SIGKILL and clean up steam files.
+        try "TARTARUS_MODE=modded\n".write(to: stateFileURL, atomically: true, encoding: .utf8)
+
+        let stubbornProc = Process()
+        stubbornProc.executableURL = mockExec
+        stubbornProc.arguments = ["--ignore-term"]
+        try stubbornProc.run()
+        defer {
+            if stubbornProc.isRunning {
+                kill(stubbornProc.processIdentifier, SIGKILL)
+            }
+            stubbornProc.waitUntilExit()
+        }
+
+        try "\(stubbornProc.processIdentifier)\n".write(to: pidFileURL, atomically: true, encoding: .utf8)
+        // Give the stub enough time to install `signal(SIGTERM, SIG_IGN)` before SIGTERM arrives.
+        try? await Task.sleep(for: .milliseconds(100))
+
+        let forcedResult = await launcher.terminate(
+            executableURL: mockExec,
+            graceTimeout: .milliseconds(300),
+            forceTimeout: .seconds(1),
+            pollInterval: .milliseconds(50),
+            pidFileURL: pidFileURL,
+            stateFileURL: stateFileURL,
+            includeWorkspaceLookup: false
+        )
+        XCTAssertEqual(forcedResult, .stoppedForcefully)
+        stubbornProc.waitUntilExit()
+        XCTAssertFalse(GameLauncher.isProcessAlive(pid: stubbornProc.processIdentifier))
+        XCTAssertFalse(fm.fileExists(atPath: pidFileURL.path))
+        XCTAssertFalse(fm.fileExists(atPath: stateFileURL.path))
     }
 }

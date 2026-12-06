@@ -45,15 +45,26 @@ enum SteamConfigError: LocalizedError {
     }
 }
 
+enum StopGameResult: Equatable, Sendable {
+    case alreadyStopped
+    case stoppedGracefully
+    case stoppedForcefully
+    case failed(remainingPIDs: [pid_t])
+}
+
 actor GameLauncher {
     nonisolated static let steamAppID = "1145350"
     nonisolated static let gameBundleIdentifier = "com.supergiantgames.macos.hades2"
+    private nonisolated static let zombieProcessStatus: UInt32 = 5 // SZOMB in <sys/proc.h>
 
     private var activeProcess: Process?
     private var logTailTask: Task<Void, Never>?
     private var steamMonitorTask: Task<Void, Never>?
     private var trackedSteamPID: pid_t?
     private var pendingSteamExitHandler: (@Sendable (Int32) -> Void)?
+    private var lastExecutableURL: URL?
+    private var sessionID: UInt64 = 0
+    private var isTerminating = false
 
     nonisolated static func resolveDylibURL(override: URL? = nil) -> URL? {
         let fm = FileManager.default
@@ -454,16 +465,21 @@ actor GameLauncher {
         onLog: @escaping @Sendable (LogEntry) -> Void,
         onExit: @escaping @Sendable (Int32) -> Void
     ) throws {
-        guard activeProcess == nil && steamMonitorTask == nil else {
+        guard activeProcess == nil && steamMonitorTask == nil && !isTerminating else {
             throw GameLauncherError.alreadyRunning
         }
 
+        lastExecutableURL = executableURL
+
         if mode == .steam {
+            sessionID &+= 1
+            let currentSessionID = sessionID
             try launchViaSteam(
                 executableURL: executableURL,
                 profileDirectory: profileDirectory,
                 modded: modded,
                 dylibOverride: dylibOverride,
+                sessionID: currentSessionID,
                 onLog: onLog,
                 onExit: onExit
             )
@@ -506,12 +522,20 @@ actor GameLauncher {
         attachPipeHandler(stdoutPipe.fileHandleForReading, stream: .stdout, onLog: onLog)
         attachPipeHandler(stderrPipe.fileHandleForReading, stream: .stderr, tailingLoaderLog: modded, onLog: onLog)
 
+        sessionID &+= 1
+        let currentSessionID = sessionID
         process.terminationHandler = { [weak self] terminated in
             stdoutPipe.fileHandleForReading.readabilityHandler = nil
             stderrPipe.fileHandleForReading.readabilityHandler = nil
             let code = terminated.terminationStatus
             Task {
-                await self?.handleTermination(status: code, loaderLogURL: modded ? loaderLogURL : nil, onLog: onLog, onExit: onExit)
+                await self?.handleTermination(
+                    sessionID: currentSessionID,
+                    status: code,
+                    loaderLogURL: modded ? loaderLogURL : nil,
+                    onLog: onLog,
+                    onExit: onExit
+                )
             }
         }
 
@@ -523,31 +547,377 @@ actor GameLauncher {
         }
     }
 
-    nonisolated static func isLikelyHadesProcess(pid: pid_t) -> Bool {
-        guard pid > 1 else { return false }
+    nonisolated static func processExecutablePath(pid: pid_t) -> String? {
+        guard pid > 1 else { return nil }
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
         let len = Darwin.proc_pidpath(pid, &buffer, UInt32(buffer.count))
-        guard len > 0 else { return false }
+        guard len > 0 else { return nil }
         let bytes = buffer.prefix(Int(len)).map { UInt8(bitPattern: $0) }
-        let path = String(decoding: bytes, as: UTF8.self)
-        return path.hasSuffix("/Hades II")
+        return String(decoding: bytes, as: UTF8.self)
     }
 
-    func terminate() {
-        activeProcess?.terminate()
-        if let pid = trackedSteamPID {
-            if Self.isLikelyHadesProcess(pid: pid) {
+    nonisolated static func isProcessAlive(pid: pid_t) -> Bool {
+        guard pid > 1, kill(pid, 0) == 0 else { return false }
+        var bsdInfo = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        let result = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsdInfo, size)
+        if result == size {
+            return bsdInfo.pbi_status != zombieProcessStatus
+        }
+        return true
+    }
+
+    nonisolated static func matchesHadesExecutablePath(_ processPath: String, expectedExecutablePath: String?) -> Bool {
+        guard !processPath.isEmpty else { return false }
+        let standardized = URL(fileURLWithPath: processPath).standardizedFileURL.path
+        let resolved = URL(fileURLWithPath: processPath).resolvingSymlinksInPath().path
+
+        if let expected = expectedExecutablePath, !expected.isEmpty {
+            let expectedURL = URL(fileURLWithPath: expected)
+            let expectedStandardized = expectedURL.standardizedFileURL.path
+            let expectedResolved = expectedURL.resolvingSymlinksInPath().path
+            if standardized == expectedStandardized
+                || standardized == expectedResolved
+                || resolved == expectedStandardized
+                || resolved == expectedResolved {
+                return true
+            }
+        }
+
+        return standardized.hasSuffix("/Hades II.app/Contents/MacOS/Hades II")
+            || resolved.hasSuffix("/Hades II.app/Contents/MacOS/Hades II")
+    }
+
+    nonisolated static func isLikelyHadesProcess(pid: pid_t, expectedExecutablePath: String? = nil) -> Bool {
+        guard pid > 1, pid != getpid() else { return false }
+        guard let path = processExecutablePath(pid: pid) else { return false }
+        return matchesHadesExecutablePath(path, expectedExecutablePath: expectedExecutablePath)
+    }
+
+    @MainActor
+    static func matchesRunningApplication(_ app: NSRunningApplication, executableURL: URL?) -> Bool {
+        let pid = app.processIdentifier
+        guard !app.isTerminated, pid > 1, pid != getpid() else { return false }
+        if app.bundleIdentifier == gameBundleIdentifier {
+            return true
+        }
+        let expectedPath = executableURL?.standardizedFileURL.path
+        if let appExecPath = app.executableURL?.path,
+           matchesHadesExecutablePath(appExecPath, expectedExecutablePath: expectedPath) {
+            return true
+        }
+        if let executableURL {
+            let bundleURL = executableURL
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .standardizedFileURL
+            if bundleURL.pathExtension == "app",
+               app.bundleURL?.standardizedFileURL == bundleURL {
+                return true
+            }
+        }
+        return false
+    }
+
+    nonisolated static func scanProcessTableForHadesPIDs(expectedExecutablePath: String?) -> [pid_t] {
+        let estimatedCount = Darwin.proc_listallpids(nil, 0)
+        guard estimatedCount > 0 else { return [] }
+
+        var pids = [pid_t](repeating: 0, count: Int(estimatedCount) + 128)
+        let bufferSize = Int32(pids.count * MemoryLayout<pid_t>.stride)
+        let actualCount = Darwin.proc_listallpids(&pids, bufferSize)
+        guard actualCount > 0 else { return [] }
+
+        let currentPID = getpid()
+        var matches: Set<pid_t> = []
+        for pid in pids.prefix(min(Int(actualCount), pids.count)) {
+            guard pid > 1,
+                  pid != currentPID,
+                  isProcessAlive(pid: pid),
+                  isLikelyHadesProcess(pid: pid, expectedExecutablePath: expectedExecutablePath) else {
+                continue
+            }
+            matches.insert(pid)
+        }
+        return matches.sorted()
+    }
+
+    static func runningHadesPIDs(
+        executableURL: URL?,
+        pidFileURL: URL? = nil,
+        includeWorkspaceLookup: Bool = true
+    ) async -> [pid_t] {
+        let expectedPath = executableURL?.standardizedFileURL.path
+        var matches: Set<pid_t> = []
+
+        if includeWorkspaceLookup {
+            let workspacePIDs: [pid_t] = await MainActor.run {
+                var found: Set<pid_t> = []
+                for app in NSRunningApplication.runningApplications(withBundleIdentifier: gameBundleIdentifier) {
+                    if !app.isTerminated, app.processIdentifier > 1 {
+                        found.insert(app.processIdentifier)
+                    }
+                }
+                for app in NSWorkspace.shared.runningApplications where matchesRunningApplication(app, executableURL: executableURL) {
+                    found.insert(app.processIdentifier)
+                }
+                return Array(found)
+            }
+            for pid in workspacePIDs where isProcessAlive(pid: pid) {
+                matches.insert(pid)
+            }
+        }
+
+        if let pidFileURL,
+           let text = try? String(contentsOf: pidFileURL, encoding: .utf8),
+           let rawPID = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+           isProcessAlive(pid: rawPID),
+           isLikelyHadesProcess(pid: rawPID, expectedExecutablePath: expectedPath) {
+            matches.insert(rawPID)
+        }
+
+        for pid in scanProcessTableForHadesPIDs(expectedExecutablePath: expectedPath) {
+            matches.insert(pid)
+        }
+
+        return matches.sorted()
+    }
+
+    static func hasRunningHadesProcess(executableURL: URL?) async -> Bool {
+        !(await runningHadesPIDs(executableURL: executableURL, pidFileURL: steamPIDURL()).isEmpty)
+    }
+
+    func hasActiveSession() -> Bool {
+        activeProcess != nil || steamMonitorTask != nil || isTerminating
+    }
+
+    @discardableResult
+    func terminate(
+        executableURL: URL? = nil,
+        graceTimeout: Duration = .seconds(2),
+        forceTimeout: Duration = .milliseconds(1500),
+        pollInterval: Duration = .milliseconds(100),
+        pidFileURL: URL? = nil,
+        stateFileURL: URL? = nil,
+        includeWorkspaceLookup: Bool = true,
+        onLog: (@Sendable (LogEntry) -> Void)? = nil
+    ) async -> StopGameResult {
+        guard !isTerminating else { return .alreadyStopped }
+        isTerminating = true
+        defer { isTerminating = false }
+
+        let hadActiveSteamMonitor = (steamMonitorTask != nil)
+        let directProcess = activeProcess
+        let directPID = directProcess?.isRunning == true ? directProcess?.processIdentifier : nil
+
+        sessionID &+= 1
+        steamMonitorTask?.cancel()
+        steamMonitorTask = nil
+        logTailTask?.cancel()
+        logTailTask = nil
+        pendingSteamExitHandler = nil
+
+        let effectiveExecutableURL = executableURL ?? lastExecutableURL
+        let expectedPath = effectiveExecutableURL?.standardizedFileURL.path
+        let effectivePIDFileURL = pidFileURL ?? Self.steamPIDURL()
+        let effectiveStateFileURL = stateFileURL ?? Self.steamStateURL()
+        let fm = FileManager.default
+        try? fm.removeItem(at: effectiveStateFileURL)
+
+        var targets = await collectTargetPIDs(
+            executableURL: effectiveExecutableURL,
+            pidFileURL: effectivePIDFileURL,
+            directPID: directPID,
+            includeWorkspaceLookup: includeWorkspaceLookup
+        )
+
+        if targets.isEmpty, hadActiveSteamMonitor, fm.fileExists(atPath: effectivePIDFileURL.path) {
+            // Brief window while steam-launch.sh replaces itself with Hades II via exec.
+            try? await Task.sleep(for: .milliseconds(300))
+            targets = await collectTargetPIDs(
+                executableURL: effectiveExecutableURL,
+                pidFileURL: effectivePIDFileURL,
+                directPID: directPID,
+                includeWorkspaceLookup: includeWorkspaceLookup
+            )
+        }
+
+        guard !targets.isEmpty else {
+            trackedSteamPID = nil
+            activeProcess = nil
+            try? fm.removeItem(at: effectivePIDFileURL)
+            if hadActiveSteamMonitor {
+                onLog?(LogEntry(stream: .system, message: "Cancelled pending Steam launch"))
+            }
+            return .alreadyStopped
+        }
+
+        let pidList = targets.sorted().map(String.init).joined(separator: ", ")
+        onLog?(LogEntry(stream: .system, message: "Stopping Hades II (PID \(pidList))"))
+
+        if includeWorkspaceLookup {
+            await Self.signalRunningApplications(
+                executableURL: effectiveExecutableURL,
+                targetPIDs: targets,
+                force: false
+            )
+        }
+        if let directProcess, directProcess.isRunning {
+            directProcess.terminate()
+        }
+        for pid in targets.sorted() {
+            if pid == directPID || Self.isLikelyHadesProcess(pid: pid, expectedExecutablePath: expectedPath) {
                 kill(pid, SIGTERM)
             }
-        } else if let task = steamMonitorTask {
-            task.cancel()
-            steamMonitorTask = nil
-            logTailTask?.cancel()
-            logTailTask = nil
+        }
+
+        var remaining = await waitForTargetsToExit(
+            executableURL: effectiveExecutableURL,
+            pidFileURL: effectivePIDFileURL,
+            directPID: directPID,
+            initialTargets: targets,
+            includeWorkspaceLookup: includeWorkspaceLookup,
+            timeout: graceTimeout,
+            pollInterval: pollInterval
+        )
+
+        if remaining.isEmpty {
             trackedSteamPID = nil
-            let exitHandler = pendingSteamExitHandler
-            pendingSteamExitHandler = nil
-            exitHandler?(-1)
+            activeProcess = nil
+            try? fm.removeItem(at: effectivePIDFileURL)
+            onLog?(LogEntry(stream: .system, message: "Hades II stopped"))
+            return .stoppedGracefully
+        }
+
+        let remainingList = remaining.sorted().map(String.init).joined(separator: ", ")
+        onLog?(LogEntry(stream: .system, message: "Hades II did not exit gracefully; forcing quit (PID \(remainingList))"))
+
+        if includeWorkspaceLookup {
+            await Self.signalRunningApplications(
+                executableURL: effectiveExecutableURL,
+                targetPIDs: remaining,
+                force: true
+            )
+        }
+        for pid in remaining.sorted() {
+            if pid == directPID || Self.isLikelyHadesProcess(pid: pid, expectedExecutablePath: expectedPath) {
+                kill(pid, SIGKILL)
+            }
+        }
+
+        remaining = await waitForTargetsToExit(
+            executableURL: effectiveExecutableURL,
+            pidFileURL: effectivePIDFileURL,
+            directPID: directPID,
+            initialTargets: remaining,
+            includeWorkspaceLookup: includeWorkspaceLookup,
+            timeout: forceTimeout,
+            pollInterval: pollInterval
+        )
+
+        trackedSteamPID = nil
+        try? fm.removeItem(at: effectivePIDFileURL)
+        if activeProcess?.isRunning != true {
+            activeProcess = nil
+        }
+
+        let finalRemaining = await collectTargetPIDs(
+            executableURL: effectiveExecutableURL,
+            pidFileURL: effectivePIDFileURL,
+            directPID: directProcess?.isRunning == true ? directPID : nil,
+            includeWorkspaceLookup: includeWorkspaceLookup
+        )
+        if finalRemaining.isEmpty {
+            onLog?(LogEntry(stream: .system, message: "Hades II force-stopped"))
+            return .stoppedForcefully
+        }
+
+        let failedList = finalRemaining.sorted().map(String.init).joined(separator: ", ")
+        onLog?(LogEntry(stream: .stderr, message: "Failed to stop Hades II (PID \(failedList))"))
+        return .failed(remainingPIDs: finalRemaining.sorted())
+    }
+
+    private func collectTargetPIDs(
+        executableURL: URL?,
+        pidFileURL: URL,
+        directPID: pid_t?,
+        includeWorkspaceLookup: Bool
+    ) async -> Set<pid_t> {
+        let expectedPath = executableURL?.standardizedFileURL.path
+        var targets = Set(
+            await Self.runningHadesPIDs(
+                executableURL: executableURL,
+                pidFileURL: pidFileURL,
+                includeWorkspaceLookup: includeWorkspaceLookup
+            )
+        )
+        if let pid = trackedSteamPID,
+           Self.isProcessAlive(pid: pid),
+           Self.isLikelyHadesProcess(pid: pid, expectedExecutablePath: expectedPath) {
+            targets.insert(pid)
+        }
+        if let directPID, Self.isProcessAlive(pid: directPID) {
+            targets.insert(directPID)
+        }
+        return targets
+    }
+
+    private func waitForTargetsToExit(
+        executableURL: URL?,
+        pidFileURL: URL,
+        directPID: pid_t?,
+        initialTargets: Set<pid_t>,
+        includeWorkspaceLookup: Bool,
+        timeout: Duration,
+        pollInterval: Duration
+    ) async -> Set<pid_t> {
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        let expectedPath = executableURL?.standardizedFileURL.path
+
+        func liveRemaining() async -> Set<pid_t> {
+            var remaining = await collectTargetPIDs(
+                executableURL: executableURL,
+                pidFileURL: pidFileURL,
+                directPID: directPID,
+                includeWorkspaceLookup: includeWorkspaceLookup
+            )
+            for pid in initialTargets where Self.isProcessAlive(pid: pid) {
+                if pid == directPID || Self.isLikelyHadesProcess(pid: pid, expectedExecutablePath: expectedPath) {
+                    remaining.insert(pid)
+                }
+            }
+            return remaining
+        }
+
+        var remaining = await liveRemaining()
+        while !remaining.isEmpty && clock.now < deadline {
+            try? await Task.sleep(for: pollInterval)
+            remaining = await liveRemaining()
+        }
+        return remaining
+    }
+
+    @MainActor
+    private static func signalRunningApplications(
+        executableURL: URL?,
+        targetPIDs: Set<pid_t>,
+        force: Bool
+    ) {
+        var seenPIDs: Set<pid_t> = []
+        let candidates = NSRunningApplication.runningApplications(withBundleIdentifier: gameBundleIdentifier)
+            + NSWorkspace.shared.runningApplications.filter {
+                targetPIDs.contains($0.processIdentifier) || matchesRunningApplication($0, executableURL: executableURL)
+            }
+        for app in candidates {
+            let pid = app.processIdentifier
+            guard !app.isTerminated, pid > 1, pid != getpid(), seenPIDs.insert(pid).inserted else { continue }
+            if force {
+                _ = app.forceTerminate()
+            } else {
+                _ = app.terminate()
+            }
         }
     }
 
@@ -556,6 +926,7 @@ actor GameLauncher {
         profileDirectory: URL,
         modded: Bool,
         dylibOverride: URL?,
+        sessionID: UInt64,
         onLog: @escaping @Sendable (LogEntry) -> Void,
         onExit: @escaping @Sendable (Int32) -> Void
     ) throws {
@@ -603,6 +974,7 @@ actor GameLauncher {
                 executableURL: executableURL,
                 pidFileURL: pidFileURL,
                 modded: modded,
+                sessionID: sessionID,
                 onLog: onLog
             )
         }
@@ -612,6 +984,7 @@ actor GameLauncher {
         executableURL: URL,
         pidFileURL: URL,
         modded: Bool,
+        sessionID: UInt64,
         onLog: @escaping @Sendable (LogEntry) -> Void
     ) async {
         let targetExecPath = executableURL.standardizedFileURL.path
@@ -620,28 +993,20 @@ actor GameLauncher {
 
         // Phase 1: Wait up to 60 seconds for Steam to start Hades II.
         for _ in 0 ..< 240 {
-            if Task.isCancelled { return }
+            if Task.isCancelled || self.sessionID != sessionID { return }
 
             if let text = try? String(contentsOf: pidFileURL, encoding: .utf8),
                let rawPID = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)),
-               rawPID > 0,
-               kill(rawPID, 0) == 0 {
+               Self.isProcessAlive(pid: rawPID),
+               Self.isLikelyHadesProcess(pid: rawPID, expectedExecutablePath: targetExecPath) {
                 resolvedPID = rawPID
                 break
             }
 
-            let runningPID: pid_t? = await MainActor.run {
-                if let byBundle = NSRunningApplication.runningApplications(withBundleIdentifier: Self.gameBundleIdentifier).first {
-                    return byBundle.processIdentifier
-                }
-                return NSWorkspace.shared.runningApplications.first(where: {
-                    $0.executableURL?.standardizedFileURL.path == targetExecPath
-                })?.processIdentifier
-            }
-
+            let runningPID = await Self.runningHadesPIDs(executableURL: executableURL, pidFileURL: nil).first
             if let runningPID, runningPID > 0 {
                 fallbackAppTicks += 1
-                // Give the wrapper script up to 1.5s to flush its PID file before falling back.
+                // Give the wrapper script up to 1.5s to flush and exec into Hades II before falling back.
                 if fallbackAppTicks >= 6 {
                     resolvedPID = runningPID
                     if modded {
@@ -656,29 +1021,53 @@ actor GameLauncher {
             try? await Task.sleep(for: .milliseconds(250))
         }
 
-        if Task.isCancelled { return }
+        if Task.isCancelled || self.sessionID != sessionID { return }
 
-        guard let pid = resolvedPID else {
+        guard var activePID = resolvedPID else {
             onLog(LogEntry(stream: .system, message: "Timed out waiting for Steam to launch Hades II"))
-            finishSteamSession(exitCode: -1)
+            finishSteamSession(sessionID: sessionID, exitCode: -1)
             return
         }
 
-        trackedSteamPID = pid
+        trackedSteamPID = activePID
 
-        // Phase 2: Poll until the tracked process terminates.
-        while !Task.isCancelled && kill(pid, 0) == 0 {
+        // Phase 2: Poll while the tracked process or any replacement Hades II process stays alive.
+        while !Task.isCancelled && self.sessionID == sessionID {
+            if Self.isProcessAlive(pid: activePID),
+               Self.isLikelyHadesProcess(pid: activePID, expectedExecutablePath: targetExecPath) {
+                try? await Task.sleep(for: .milliseconds(500))
+                continue
+            }
+
+            let replacements = await Self.runningHadesPIDs(executableURL: executableURL, pidFileURL: pidFileURL)
+            if let nextPID = replacements.first {
+                activePID = nextPID
+                trackedSteamPID = nextPID
+                try? await Task.sleep(for: .milliseconds(500))
+                continue
+            }
+
+            // Grace check in case Steamworks is restarting Hades II into a new process.
             try? await Task.sleep(for: .milliseconds(500))
+            if Task.isCancelled || self.sessionID != sessionID { return }
+            let postGrace = await Self.runningHadesPIDs(executableURL: executableURL, pidFileURL: pidFileURL)
+            if let nextPID = postGrace.first {
+                activePID = nextPID
+                trackedSteamPID = nextPID
+                continue
+            }
+            break
         }
 
-        if Task.isCancelled { return }
+        if Task.isCancelled || self.sessionID != sessionID { return }
 
         try? FileManager.default.removeItem(at: pidFileURL)
         onLog(LogEntry(stream: .system, message: "Hades II exited"))
-        finishSteamSession(exitCode: 0)
+        finishSteamSession(sessionID: sessionID, exitCode: 0)
     }
 
-    private func finishSteamSession(exitCode: Int32) {
+    private func finishSteamSession(sessionID: UInt64, exitCode: Int32) {
+        guard self.sessionID == sessionID else { return }
         logTailTask?.cancel()
         logTailTask = nil
         steamMonitorTask = nil
@@ -731,11 +1120,13 @@ actor GameLauncher {
     }
 
     private func handleTermination(
+        sessionID: UInt64,
         status: Int32,
         loaderLogURL: URL?,
         onLog: @escaping @Sendable (LogEntry) -> Void,
         onExit: @escaping @Sendable (Int32) -> Void
     ) {
+        guard self.sessionID == sessionID else { return }
         logTailTask?.cancel()
         logTailTask = nil
         if let loaderLogURL {
