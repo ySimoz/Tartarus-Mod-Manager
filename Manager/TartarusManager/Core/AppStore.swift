@@ -32,6 +32,32 @@ enum SidebarDestination: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
+enum LibraryInstallAction: Equatable, Sendable {
+    case enableInstalled(modID: String, name: String)
+    case cloneStored(StoredMod)
+    case downloadThunderstore(ResolvedInstallItem)
+
+    var displayName: String {
+        switch self {
+        case let .enableInstalled(_, name):
+            return name
+        case let .cloneStored(stored):
+            return stored.name
+        case let .downloadThunderstore(item):
+            return item.package.name
+        }
+    }
+}
+
+struct LibraryInstallPlan: Equatable, Sendable {
+    let actions: [LibraryInstallAction]
+    let unresolvedDependencies: [String]
+
+    var dependencyActions: [LibraryInstallAction] {
+        Array(actions.dropLast())
+    }
+}
+
 @MainActor
 @Observable
 final class AppStore {
@@ -617,6 +643,8 @@ final class AppStore {
                 updatedProfile = try await installResolvedItem(item, into: profile.id)
             }
             replaceProfile(updatedProfile)
+            let touchedIDs = Set(plan.map { $0.package.fullName.lowercased() })
+            logWindowsBinaryWarnings(for: updatedProfile.mods.filter { touchedIDs.contains($0.id.lowercased()) })
             await refreshStoredMods()
         } catch {
             errorMessage = error.localizedDescription
@@ -846,6 +874,106 @@ final class AppStore {
         return updated
     }
 
+    nonisolated static func planLibraryInstall(
+        for root: StoredMod,
+        into profile: ModProfile,
+        storedMods: [StoredMod],
+        catalog: [ThunderstorePackage]
+    ) -> LibraryInstallPlan {
+        var storedByID: [String: StoredMod] = [:]
+        for item in storedMods {
+            let key = item.modID.lowercased()
+            if let existing = storedByID[key] {
+                if ModUpdate.isNewerVersion(item.version, than: existing.version) {
+                    storedByID[key] = item
+                }
+            } else {
+                storedByID[key] = item
+            }
+        }
+
+        var catalogByID: [String: ThunderstorePackage] = [:]
+        for pkg in catalog {
+            catalogByID[pkg.fullName.lowercased()] = pkg
+        }
+
+        var installedByID: [String: InstalledMod] = [:]
+        for mod in profile.mods {
+            installedByID[mod.id.lowercased()] = mod
+        }
+
+        var actions: [LibraryInstallAction] = []
+        var unresolved: [String] = []
+        var unresolvedKeys: Set<String> = []
+        var visited: Set<String> = []
+        var visiting: Set<String> = []
+
+        func visitDependency(depKey: String, rawFullName: String) {
+            if ThunderstoreAPI.nativeProvidedPackages.contains(depKey)
+                || visited.contains(depKey)
+                || visiting.contains(depKey) {
+                return
+            }
+
+            if let existing = installedByID[depKey] {
+                if existing.isEnabled {
+                    visited.insert(depKey)
+                    return
+                }
+                visiting.insert(depKey)
+                for rawDep in existing.dependencies {
+                    guard let spec = DependencySpec.parse(rawDep) else { continue }
+                    visitDependency(depKey: spec.fullName.lowercased(), rawFullName: spec.fullName)
+                }
+                visiting.remove(depKey)
+                visited.insert(depKey)
+                actions.append(.enableInstalled(modID: existing.id, name: existing.name))
+                return
+            }
+
+            if let depStored = storedByID[depKey] {
+                visiting.insert(depKey)
+                for rawDep in depStored.dependencies {
+                    guard let spec = DependencySpec.parse(rawDep) else { continue }
+                    visitDependency(depKey: spec.fullName.lowercased(), rawFullName: spec.fullName)
+                }
+                visiting.remove(depKey)
+                visited.insert(depKey)
+                actions.append(.cloneStored(depStored))
+                return
+            }
+
+            if let depPkg = catalogByID[depKey], let latest = depPkg.latestVersion {
+                visiting.insert(depKey)
+                for rawDep in latest.dependencies {
+                    guard let spec = DependencySpec.parse(rawDep) else { continue }
+                    visitDependency(depKey: spec.fullName.lowercased(), rawFullName: spec.fullName)
+                }
+                visiting.remove(depKey)
+                visited.insert(depKey)
+                actions.append(.downloadThunderstore(ResolvedInstallItem(package: depPkg, version: latest)))
+                return
+            }
+
+            visited.insert(depKey)
+            if unresolvedKeys.insert(depKey).inserted {
+                unresolved.append(rawFullName)
+            }
+        }
+
+        let rootKey = root.modID.lowercased()
+        visiting.insert(rootKey)
+        for rawDep in root.dependencies {
+            guard let spec = DependencySpec.parse(rawDep) else { continue }
+            visitDependency(depKey: spec.fullName.lowercased(), rawFullName: spec.fullName)
+        }
+        visiting.remove(rootKey)
+        visited.insert(rootKey)
+        actions.append(.cloneStored(root))
+
+        return LibraryInstallPlan(actions: actions, unresolvedDependencies: unresolved)
+    }
+
     func installFromLibrary(_ storedMod: StoredMod) async {
         guard let profile = activeProfile, !isBusyModifyingMods else { return }
         if isGameRunning {
@@ -860,62 +988,55 @@ final class AppStore {
             addingLibraryModIDs.remove(storedMod.id)
         }
 
-        var storedByID: [String: StoredMod] = [:]
-        for item in storedMods {
-            let key = item.modID.lowercased()
-            if storedByID[key] == nil {
-                storedByID[key] = item
-            }
-        }
-        let installedIDs = Set(profile.mods.map { $0.id.lowercased() })
-
-        var toInstall: [StoredMod] = []
-        var visited: Set<String> = []
-        var visiting: Set<String> = []
-
-        func visit(_ candidate: StoredMod, isRoot: Bool) {
-            let key = candidate.modID.lowercased()
-            if ThunderstoreAPI.nativeProvidedPackages.contains(key) || visited.contains(key) || visiting.contains(key) {
-                return
-            }
-            if !isRoot && installedIDs.contains(key) {
-                visited.insert(key)
-                return
-            }
-            visiting.insert(key)
-            for rawDep in candidate.dependencies {
-                guard let spec = DependencySpec.parse(rawDep) else { continue }
-                let depKey = spec.fullName.lowercased()
-                guard !ThunderstoreAPI.nativeProvidedPackages.contains(depKey),
-                      !installedIDs.contains(depKey),
-                      let depStored = storedByID[depKey] else {
-                    continue
-                }
-                visit(depStored, isRoot: false)
-            }
-            visiting.remove(key)
-            visited.insert(key)
-            toInstall.append(candidate)
+        var plan = Self.planLibraryInstall(
+            for: storedMod,
+            into: profile,
+            storedMods: storedMods,
+            catalog: catalog
+        )
+        if !plan.unresolvedDependencies.isEmpty && catalog.isEmpty {
+            await loadCatalog(forceRefresh: false, runAutoUpdates: false)
+            plan = Self.planLibraryInstall(
+                for: storedMod,
+                into: profile,
+                storedMods: storedMods,
+                catalog: catalog
+            )
         }
 
-        visit(storedMod, isRoot: true)
-
+        var updatedProfile = profile
+        var touchedIDs: Set<String> = []
         do {
-            var updatedProfile = profile
-            for item in toInstall {
-                updatedProfile = try await profileManager.installStoredMod(
-                    id: item.modID,
-                    version: item.version,
-                    into: profile.id,
-                    isEnabled: true
-                )
+            for action in plan.actions {
+                switch action {
+                case let .enableInstalled(modID, _):
+                    updatedProfile = try await profileManager.setModEnabled(modID, enabled: true, in: profile.id)
+                    touchedIDs.insert(modID.lowercased())
+                case let .cloneStored(item):
+                    updatedProfile = try await profileManager.installStoredMod(
+                        id: item.modID,
+                        version: item.version,
+                        into: profile.id,
+                        isEnabled: true
+                    )
+                    touchedIDs.insert(item.modID.lowercased())
+                case let .downloadThunderstore(item):
+                    updatedProfile = try await installResolvedItem(item, into: profile.id, isEnabled: true)
+                    touchedIDs.insert(item.package.fullName.lowercased())
+                }
             }
             replaceProfile(updatedProfile)
             await refreshStoredMods()
-            let depCount = max(0, toInstall.count - 1)
+            let depCount = plan.dependencyActions.count
             let depSuffix = depCount == 0 ? "" : (depCount == 1 ? " (+1 dependency)" : " (+\(depCount) dependencies)")
             appendLog(LogEntry(stream: .system, message: "Added \(storedMod.name) v\(storedMod.version) from shared library\(depSuffix)"))
+            logWindowsBinaryWarnings(for: updatedProfile.mods.filter { touchedIDs.contains($0.id.lowercased()) })
+            if !plan.unresolvedDependencies.isEmpty {
+                errorMessage = "Added \(storedMod.name), but could not find dependencies: \(plan.unresolvedDependencies.joined(separator: ", "))"
+            }
         } catch {
+            replaceProfile(updatedProfile)
+            await refreshStoredMods()
             errorMessage = error.localizedDescription
         }
     }
@@ -936,6 +1057,9 @@ final class AppStore {
 
     func importLocalZip(_ zipURL: URL) async {
         guard let profile = activeProfile else { return }
+        let beforeInstalledAt = Dictionary(
+            uniqueKeysWithValues: profile.mods.map { ($0.id.lowercased(), $0.installedAt) }
+        )
         let didStartAccess = zipURL.startAccessingSecurityScopedResource()
         defer {
             if didStartAccess { zipURL.stopAccessingSecurityScopedResource() }
@@ -943,6 +1067,8 @@ final class AppStore {
         do {
             let updated = try await profileManager.installZip(zipURL, into: profile.id, metadata: nil)
             replaceProfile(updated)
+            let changedMods = updated.mods.filter { beforeInstalledAt[$0.id.lowercased()] != $0.installedAt }
+            logWindowsBinaryWarnings(for: changedMods)
             await refreshStoredMods()
         } catch {
             errorMessage = error.localizedDescription
@@ -1089,6 +1215,7 @@ final class AppStore {
                         message: "Missing dependencies: \(missing.map(\.dependencyID).joined(separator: ", ")) (required by \(affectedNames))"
                     ))
                 }
+                logWindowsBinaryWarnings(for: profile.mods.filter(\.isEnabled))
             }
             isGameRunning = true
             try await launcher.launch(
@@ -1152,6 +1279,18 @@ final class AppStore {
                 errorLogCount = max(0, errorLogCount - evictedErrors)
             }
             logs.removeFirst(overflow)
+        }
+    }
+
+    private func logWindowsBinaryWarnings(for mods: [InstalledMod]) {
+        for mod in mods {
+            let files = mod.detectedWindowsBinaries
+            guard !files.isEmpty else { continue }
+            let noun = files.count == 1 ? "binary" : "binaries"
+            appendLog(LogEntry(
+                stream: .system,
+                message: "Warning: \(mod.name) contains Windows \(noun) (\(files.joined(separator: ", "))) that cannot run natively on macOS"
+            ))
         }
     }
 

@@ -177,7 +177,11 @@ struct InstalledMod: Codable, Identifiable, Sendable, Hashable {
     var windowsBinaries: [String]? = nil
 
     var detectedWindowsBinaries: [String] {
-        windowsBinaries ?? []
+        let immediate = ModCompatibilityInspector.immediateClassification(for: id)
+        if immediate == .compatible || immediate == .nativeShim {
+            return []
+        }
+        return windowsBinaries ?? []
     }
 }
 
@@ -195,7 +199,11 @@ struct StoredMod: Codable, Identifiable, Sendable, Hashable {
     var id: String { "\(modID.lowercased())@\(version.lowercased())" }
 
     var detectedWindowsBinaries: [String] {
-        windowsBinaries ?? []
+        let immediate = ModCompatibilityInspector.immediateClassification(for: modID)
+        if immediate == .compatible || immediate == .nativeShim {
+            return []
+        }
+        return windowsBinaries ?? []
     }
 
     func toInstalledMod(isEnabled: Bool = true, installedAt: Date = Date()) -> InstalledMod {

@@ -1,5 +1,6 @@
 #include "rom_env.hpp"
 #include "hades_paths.hpp"
+#include "melskin_native.hpp"
 #include "overlay_layout.hpp"
 
 #include "../hooks/lua_api.hpp"
@@ -869,6 +870,58 @@ int lua_os_getenv(lua_State* L) {
     return 1;
 }
 
+void scan_plugin_data_packages(const std::string& guid, const std::filesystem::path& data_dir);
+
+int lua_os_execute(lua_State* L) {
+    if (g_lua.gettop(L) == 0 || g_lua.type(L, 1) == LUA_TNIL) {
+        g_lua.pushboolean(L, 0);
+        return 1;
+    }
+
+    const char* cmd = lua_tostring(L, 1);
+    if (!cmd) {
+        g_lua.pushnil(L);
+        g_lua.pushstring(L, "exit");
+        g_lua.pushinteger(L, 1);
+        return 3;
+    }
+
+    melskin::ColormapArgs args;
+    if (!melskin::try_parse_command(cmd, args)) {
+        log_fmt("[Lua:WARN] os.execute blocked unsupported command");
+        g_lua.pushnil(L);
+        g_lua.pushstring(L, "exit");
+        g_lua.pushinteger(L, 1);
+        return 3;
+    }
+
+    const ProfilePaths paths = resolve_profile_paths();
+    if (!melskin::is_path_within_directory(args.path, paths.plugins_data)) {
+        log_fmt("[Lua:WARN] os.execute blocked command targeting path outside plugins_data");
+        g_lua.pushnil(L);
+        g_lua.pushstring(L, "exit");
+        g_lua.pushinteger(L, 1);
+        return 3;
+    }
+
+    std::string err;
+    if (melskin::generate_custom_pkg(args, err)) {
+        const std::filesystem::path data_dir(args.path);
+        scan_plugin_data_packages(data_dir.filename().string(), data_dir);
+        log_fmt("Native MelSkin colormap generated zerp-MelSkinCustom.pkg");
+        g_lua.pushboolean(L, 1);
+        g_lua.pushstring(L, "exit");
+        g_lua.pushinteger(L, 0);
+        return 3;
+    }
+
+    log_fmt("[Lua:ERROR] Native MelSkin colormap failed: %s", err.c_str());
+    g_lua.pushnil(L);
+    g_lua.pushstring(L, "exit");
+    g_lua.pushinteger(L, 1);
+    return 3;
+}
+
 int lua_os_rename(lua_State* L) {
     const char* old_p = lua_tostring(L, 1);
     const char* new_p = lua_tostring(L, 2);
@@ -1143,6 +1196,7 @@ void init_lua_stdlib_compat(lua_State* L) {
     set_cfunc_if_nil(L, "difftime", lua_os_difftime);
     set_cfunc_if_nil(L, "date", lua_os_date);
     set_cfunc_if_nil(L, "getenv", lua_os_getenv);
+    set_cfunc(L, "execute", lua_os_execute);
     g_lua.setglobal(L, "os");
 
     // Install `package` + `require` with `lpeg` preloaded for SJSON (`hsjson.lua:416`).
@@ -1339,6 +1393,50 @@ void scan_plugin_content_directory(const std::filesystem::path& content_dir) {
             continue;
         }
         register_redirect_entry(rel_str, entry.path().string());
+    }
+}
+
+void scan_plugin_data_packages(const std::string& guid, const std::filesystem::path& data_dir) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(data_dir, ec)) {
+        return;
+    }
+    auto is_pkg_file = [](const std::filesystem::path& p) {
+        const std::string ext = to_ascii_lower(p.extension().string());
+        return ext == ".pkg" || ext == ".pkg_manifest";
+    };
+
+    const std::filesystem::path dir_720p = data_dir / "720p";
+    for (const auto& entry : std::filesystem::directory_iterator(data_dir, ec)) {
+        if (!entry.is_regular_file(ec) || !is_pkg_file(entry.path())) {
+            continue;
+        }
+        const std::string fname = entry.path().filename().string();
+        if (fname.empty() || fname[0] == '.') {
+            continue;
+        }
+        const std::string abs = entry.path().string();
+        register_redirect_entry("Packages/1080p/" + guid + fname, abs);
+        register_redirect_entry("Packages/1080p/" + fname, abs);
+        if (!std::filesystem::is_regular_file(dir_720p / fname, ec)) {
+            register_redirect_entry("Packages/720p/" + guid + fname, abs);
+            register_redirect_entry("Packages/720p/" + fname, abs);
+        }
+    }
+
+    if (std::filesystem::is_directory(dir_720p, ec)) {
+        for (const auto& entry : std::filesystem::directory_iterator(dir_720p, ec)) {
+            if (!entry.is_regular_file(ec) || !is_pkg_file(entry.path())) {
+                continue;
+            }
+            const std::string fname = entry.path().filename().string();
+            if (fname.empty() || fname[0] == '.') {
+                continue;
+            }
+            const std::string abs = entry.path().string();
+            register_redirect_entry("Packages/720p/" + guid + fname, abs);
+            register_redirect_entry("Packages/720p/" + fname, abs);
+        }
     }
 }
 
@@ -4379,6 +4477,7 @@ void load_plugins_for_state(lua_State* L, LoadBufferFn orig_loadbufferx) {
         std::filesystem::create_directories(cfg_dir, ec);
         scan_sjson_data_directory(sjson_dir);
         scan_plugin_content_directory(data_dir / "Content");
+        scan_plugin_data_packages(plugin.guid, data_dir);
 
         const std::string chunk_name = "@" + plugin.main_lua.string();
         const int load_rc = orig_loadbufferx(L, code.data(), code.size(), chunk_name.c_str(), "t");

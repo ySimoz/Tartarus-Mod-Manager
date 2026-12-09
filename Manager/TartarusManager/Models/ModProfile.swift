@@ -124,7 +124,8 @@ struct LogEntry: Identifiable, Sendable {
         }
         if lower.contains("[lua:warn]")
             || lower.contains("without tartarus steam wrapper")
-            || lower.contains("timed out waiting for steam") {
+            || lower.contains("timed out waiting for steam")
+            || lower.contains("windows binar") {
             return .warning
         }
         return .normal

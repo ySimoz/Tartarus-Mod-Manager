@@ -169,6 +169,9 @@ private struct ThunderstorePackageRow: View, Equatable {
                     } else if compatibility == .managerNotNeeded {
                         Text("Windows tool")
                             .font(.caption2)
+                    } else if compatibility == .nativeShim {
+                        Text("Native shim")
+                            .font(.caption2)
                     }
                 }
                 .font(.caption)
@@ -432,6 +435,10 @@ private struct ThunderstorePackageDetailView: View {
             Label("Not needed with Tartarus", systemImage: "minus.circle")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        case .nativeShim:
+            Label("Compatible (native shim)", systemImage: "checkmark.circle")
+                .font(.caption)
+                .foregroundStyle(TartarusTheme.accent)
         case .incompatibleWindows:
             Label("Windows binaries", systemImage: "exclamationmark.triangle")
                 .font(.caption)

@@ -46,6 +46,7 @@ add_library(Hell2Modding SHARED
     src/hooks/lua_hooks.cpp
     src/hooks/metal_hooks.mm
     src/rom/lauxlib_shims.c
+    src/rom/melskin_native.cpp
     src/rom/rom_env.cpp
     ${LPEG_SOURCES}
     ${IMGUI_SOURCES}
@@ -84,4 +85,6 @@ target_link_libraries(Hell2Modding PRIVATE
     "-framework MetalKit"
     "-framework QuartzCore"
     "-framework AppKit"
+    "-framework ImageIO"
+    "-lcompression"
 )

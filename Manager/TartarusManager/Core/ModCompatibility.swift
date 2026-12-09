@@ -3,6 +3,7 @@ import Foundation
 enum ModCompatibility: Codable, Sendable, Equatable {
     case nativeProvided
     case managerNotNeeded
+    case nativeShim
     case compatible
     case incompatibleWindows([String])
     case unverified
@@ -19,6 +20,10 @@ enum ModCompatibilityInspector {
     static let managerPackages: Set<String> = [
         "ebkr-r2modman",
     ]
+    static let nativeShimmedPackages: Set<String> = [
+        "zerp-melskin",
+        "zerp-melskinhelper",
+    ]
 
     private static let maxDisplayedBinaries = 10
 
@@ -29,6 +34,9 @@ enum ModCompatibilityInspector {
         }
         if managerPackages.contains(key) {
             return .managerNotNeeded
+        }
+        if nativeShimmedPackages.contains(key) {
+            return .nativeShim
         }
         return nil
     }

@@ -1712,4 +1712,164 @@ final class TartarusManagerTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: pidFileURL.path))
         XCTAssertFalse(fm.fileExists(atPath: stateFileURL.path))
     }
+
+    func testLibraryInstallPlanResolvesStoredDisabledAndThunderstoreDeps() {
+        let now = Date()
+        func makeStored(id: String, name: String, owner: String, version: String, deps: [String]) -> StoredMod {
+            StoredMod(
+                modID: id,
+                name: name,
+                owner: owner,
+                version: version,
+                description: "Stored",
+                dependencies: deps,
+                source: .thunderstore,
+                storedAt: now
+            )
+        }
+
+        let enabledInstalled = InstalledMod(
+            id: "Owner-EnabledDep",
+            name: "EnabledDep",
+            owner: "Owner",
+            version: "1.0.0",
+            description: "",
+            isEnabled: true,
+            dependencies: [],
+            installedAt: now,
+            source: .thunderstore
+        )
+        let disabledInstalled = InstalledMod(
+            id: "Owner-DisabledDep",
+            name: "DisabledDep",
+            owner: "Owner",
+            version: "1.0.0",
+            description: "",
+            isEnabled: false,
+            dependencies: ["Owner-CatalogTransitive-1.0.0"],
+            installedAt: now,
+            source: .thunderstore
+        )
+        let profile = ModProfile(
+            id: UUID(),
+            name: "Target",
+            createdAt: now,
+            mods: [enabledInstalled, disabledInstalled]
+        )
+
+        let storedOlder = makeStored(id: "Owner-StoredDep", name: "StoredDep", owner: "Owner", version: "1.0.0", deps: [])
+        let storedNewer = makeStored(
+            id: "Owner-StoredDep",
+            name: "StoredDep",
+            owner: "Owner",
+            version: "2.0.0",
+            deps: ["Owner-CycleA-1.0.0"]
+        )
+        let cycleA = makeStored(
+            id: "Owner-CycleA",
+            name: "CycleA",
+            owner: "Owner",
+            version: "1.0.0",
+            deps: ["Owner-StoredDep-2.0.0"]
+        )
+        let rootMod = makeStored(
+            id: "Owner-RootMod",
+            name: "RootMod",
+            owner: "Owner",
+            version: "1.5.0",
+            deps: [
+                "Hell2Modding-Hell2Modding-1.0.0",
+                "Owner-EnabledDep-1.0.0",
+                "Owner-DisabledDep-1.0.0",
+                "Owner-StoredDep-1.0.0",
+                "Owner-CatalogDep-1.0.0",
+                "Owner-MissingDep-1.0.0",
+            ]
+        )
+
+        let catalog = [
+            makePackage(owner: "Owner", name: "CatalogTransitive", version: "1.2.0", deps: []),
+            makePackage(owner: "Owner", name: "CatalogDep", version: "3.0.0", deps: ["Owner-CatalogTransitive-1.0.0"]),
+        ]
+
+        let plan = AppStore.planLibraryInstall(
+            for: rootMod,
+            into: profile,
+            storedMods: [storedOlder, storedNewer, cycleA, rootMod],
+            catalog: catalog
+        )
+
+        XCTAssertEqual(plan.unresolvedDependencies, ["Owner-MissingDep"])
+        XCTAssertEqual(plan.dependencyActions.count, 5)
+        XCTAssertEqual(plan.actions.last, .cloneStored(rootMod))
+
+        // Verify order: transitive deps before dependents, native/enabled skipped, newest stored chosen, cycles broken cleanly.
+        let summary = plan.actions.map { action -> String in
+            switch action {
+            case let .enableInstalled(modID, _):
+                return "enable:\(modID)"
+            case let .cloneStored(stored):
+                return "clone:\(stored.modID)@\(stored.version)"
+            case let .downloadThunderstore(item):
+                return "download:\(item.package.fullName)@\(item.version.versionNumber)"
+            }
+        }
+        XCTAssertEqual(summary, [
+            "download:Owner-CatalogTransitive@1.2.0",
+            "enable:Owner-DisabledDep",
+            "clone:Owner-CycleA@1.0.0",
+            "clone:Owner-StoredDep@2.0.0",
+            "download:Owner-CatalogDep@3.0.0",
+            "clone:Owner-RootMod@1.5.0",
+        ])
+    }
+
+    @MainActor
+    func testWindowsBinaryWarningLogSeverity() {
+        let store = AppStore()
+        let entry = LogEntry(
+            stream: .system,
+            message: "Warning: MelSkinHelper contains Windows binary (colormap.exe) that cannot run natively on macOS"
+        )
+        XCTAssertEqual(entry.severity, .warning)
+        store.appendLog(entry)
+        XCTAssertEqual(store.errorLogCount, 0)
+    }
+
+    func testNativeShimmedPackageIsCompatible() {
+        XCTAssertEqual(
+            ModCompatibilityInspector.immediateClassification(for: "zerp-MelSkin"),
+            .nativeShim
+        )
+        XCTAssertEqual(
+            ModCompatibilityInspector.immediateClassification(for: "zerp-MelSkinHelper"),
+            .nativeShim
+        )
+        let installed = InstalledMod(
+            id: "zerp-MelSkinHelper",
+            name: "MelSkinHelper",
+            owner: "zerp",
+            version: "0.2.0",
+            description: "Helper",
+            isEnabled: true,
+            dependencies: [],
+            installedAt: Date(),
+            source: .thunderstore,
+            windowsBinaries: ["colormap.exe"]
+        )
+        XCTAssertEqual(installed.detectedWindowsBinaries, [])
+
+        let stored = StoredMod(
+            modID: "zerp-MelSkinHelper",
+            name: "MelSkinHelper",
+            owner: "zerp",
+            version: "0.2.0",
+            description: "Helper",
+            dependencies: [],
+            source: .thunderstore,
+            storedAt: Date(),
+            windowsBinaries: ["colormap.exe"]
+        )
+        XCTAssertEqual(stored.detectedWindowsBinaries, [])
+    }
 }

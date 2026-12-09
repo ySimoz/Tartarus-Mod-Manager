@@ -397,10 +397,7 @@ struct InstalledModsView: View {
                             .foregroundStyle(TartarusTheme.accent)
                     }
                     if !mod.detectedWindowsBinaries.isEmpty {
-                        Image(systemName: "exclamationmark.triangle")
-                            .font(.caption)
-                            .foregroundStyle(TartarusTheme.softDanger)
-                            .help("Contains Windows binaries: \(mod.detectedWindowsBinaries.joined(separator: ", "))")
+                        WindowsBinaryWarningButton(files: mod.detectedWindowsBinaries)
                     }
                 }
                 Text(mod.owner)
@@ -658,12 +655,12 @@ private struct InstalledModDetailSheet: View {
                                     .frame(width: 16, height: 16)
                                     .foregroundStyle(TartarusTheme.softDanger)
 
-                                Text("Windows binaries detected")
+                                Text(activeMod.detectedWindowsBinaries.count == 1 ? "Windows binary detected" : "Windows binaries detected")
                                     .font(.system(size: 13, weight: .medium))
                                     .foregroundStyle(.primary)
                             }
 
-                            Text("These files cannot run in native macOS Hades II:")
+                            Text("Cannot run natively on macOS. Lua parts of this mod may still work, but features calling these files will not.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
 
@@ -850,6 +847,25 @@ private struct SharedLibrarySheet: View {
         let isOtherVersion = installed != nil && !isExactMatch
         let usedIn = store.profilesUsing(mod).map(\.name)
         let isAdding = store.addingLibraryModIDs.contains(mod.id)
+        let depActions: [LibraryInstallAction] = !isExactMatch
+            ? (store.activeProfile.map {
+                AppStore.planLibraryInstall(
+                    for: mod,
+                    into: $0,
+                    storedMods: store.storedMods,
+                    catalog: store.catalog
+                ).dependencyActions
+            } ?? [])
+            : []
+        let depSuffix = depActions.isEmpty ? "" : (depActions.count == 1 ? " (+1 dep)" : " (+\(depActions.count) deps)")
+        let buttonTitle = isOtherVersion
+            ? (depActions.isEmpty ? "Switch to v\(mod.version)" : "Switch\(depSuffix)")
+            : "Add\(depSuffix)"
+        let buttonHelp = store.isGameRunning
+            ? "Stop the game before modifying mods"
+            : (depActions.isEmpty
+                ? "Add to active profile"
+                : "Includes: \(depActions.map(\.displayName).joined(separator: ", "))")
 
         return HStack(spacing: 12) {
             Image(systemName: "shippingbox")
@@ -874,10 +890,7 @@ private struct SharedLibrarySheet: View {
                     }
 
                     if !mod.detectedWindowsBinaries.isEmpty {
-                        Image(systemName: "exclamationmark.triangle")
-                            .font(.caption)
-                            .foregroundStyle(TartarusTheme.softDanger)
-                            .help("Contains Windows binaries: \(mod.detectedWindowsBinaries.joined(separator: ", "))")
+                        WindowsBinaryWarningButton(files: mod.detectedWindowsBinaries)
                     }
                 }
 
@@ -903,16 +916,74 @@ private struct SharedLibrarySheet: View {
                     .controlSize(.small)
                     .frame(width: 20, height: 20)
             } else {
-                Button(isOtherVersion ? "Switch to v\(mod.version)" : "Add") {
+                Button(buttonTitle) {
                     Task { await store.installFromLibrary(mod) }
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .tint(TartarusTheme.accent)
                 .disabled(store.isBusyModifyingMods || store.isGameRunning)
-                .help(store.isGameRunning ? "Stop the game before modifying mods" : "Add to active profile")
+                .help(buttonHelp)
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+private struct WindowsBinaryWarningButton: View {
+    let files: [String]
+    @State private var showingPopover = false
+
+    var body: some View {
+        let noun = files.count == 1 ? "binary" : "binaries"
+
+        Button {
+            showingPopover.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "exclamationmark.triangle")
+                Text(files.count == 1 ? "Windows binary" : "Windows binaries")
+            }
+            .font(.caption)
+            .foregroundStyle(TartarusTheme.softDanger)
+        }
+        .buttonStyle(.plain)
+        .help("Contains Windows \(noun): \(files.joined(separator: ", "))")
+        .popover(isPresented: $showingPopover, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .foregroundStyle(TartarusTheme.softDanger)
+                    Text(files.count == 1 ? "Windows binary detected" : "Windows binaries detected")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                }
+
+                Text("Cannot run natively on macOS. Lua parts of this mod may still work, but features calling these files will not.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(files, id: \.self) { file in
+                        Text(file)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.primary)
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(TartarusTheme.controlFill)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(TartarusTheme.hairline, lineWidth: 1)
+                )
+            }
+            .padding(12)
+            .frame(width: 280)
+        }
     }
 }

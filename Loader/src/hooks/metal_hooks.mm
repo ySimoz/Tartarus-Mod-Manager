@@ -540,9 +540,10 @@ void render_snapshot_on_command_buffer(id<MTLCommandBuffer> cmdBuf, id<MTLDrawab
     // Fallback overlay frame during early splash/loading before Lua starts ticking.
     const bool open = g_overlay_open.load();
     if (open) {
-        std::lock_guard<std::mutex> lock(g_imgui_mutex);
+        std::unique_lock<std::mutex> lock(g_imgui_mutex, std::try_to_lock);
         const auto now = std::chrono::steady_clock::now();
-        if ((!g_has_lua_tick ||
+        if (lock.owns_lock() &&
+            (!g_has_lua_tick ||
              std::chrono::duration_cast<std::chrono::milliseconds>(now - g_last_lua_tick).count() > 150) &&
             ensure_metal_backend_initialized_locked()) {
             update_imgui_io_metrics_locked(1.0f / 60.0f);
@@ -573,8 +574,8 @@ void render_snapshot_on_command_buffer(id<MTLCommandBuffer> cmdBuf, id<MTLDrawab
         }
     }
 
-    std::lock_guard<std::mutex> lock(g_imgui_mutex);
-    if (!ensure_metal_backend_initialized_locked()) {
+    std::unique_lock<std::mutex> lock(g_imgui_mutex, std::try_to_lock);
+    if (!lock.owns_lock() || !ensure_metal_backend_initialized_locked()) {
         return;
     }
 
