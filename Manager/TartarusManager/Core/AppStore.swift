@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import Observation
 
@@ -1426,7 +1427,7 @@ final class AppStore {
                     prepared: result,
                     targetAppURL: Bundle.main.bundleURL
                 )
-                NSApplication.shared.terminate(nil)
+                self.terminateForAppUpdate()
             } catch is CancellationError {
                 if let prepared {
                     await self.appUpdater.removeStagingDirectory(at: prepared.stagingRootURL)
@@ -1445,5 +1446,19 @@ final class AppStore {
         }
         appUpdateInstallTask = installTask
         await installTask.value
+    }
+
+    private func terminateForAppUpdate() {
+        userDefaults.synchronize()
+        showingAppUpdateSheet = false
+        for window in NSApplication.shared.windows {
+            if let sheetParent = window.sheetParent {
+                sheetParent.endSheet(window)
+            }
+        }
+        NSApplication.shared.terminate(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            Darwin.exit(0)
+        }
     }
 }

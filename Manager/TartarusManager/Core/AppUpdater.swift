@@ -241,6 +241,7 @@ actor AppUpdater {
 
     /usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
     /usr/bin/touch "$TARGET_APP" 2>/dev/null || true
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$TARGET_APP" 2>/dev/null || true
     rm -rf "$BACKUP_APP" "$STAGING_ROOT" || true
 
     sleep 0.3
@@ -273,9 +274,17 @@ actor AppUpdater {
         cacheDirectory.appendingPathComponent("app_update.meta.json")
     }
 
+    private func ensureSpotlightIgnored() {
+        let markerURL = updatesDirectory.appendingPathComponent(".metadata_never_index")
+        if !FileManager.default.fileExists(atPath: markerURL.path) {
+            FileManager.default.createFile(atPath: markerURL.path, contents: nil)
+        }
+    }
+
     func cleanupStaleStagingDirectories() {
         let fm = FileManager.default
         guard fm.fileExists(atPath: updatesDirectory.path) else { return }
+        ensureSpotlightIgnored()
         if let entries = try? fm.contentsOfDirectory(
             at: updatesDirectory,
             includingPropertiesForKeys: [.isDirectoryKey],
@@ -346,6 +355,7 @@ actor AppUpdater {
     ) async throws -> PreparedAppUpdate {
         let fm = FileManager.default
         try fm.createDirectory(at: updatesDirectory, withIntermediateDirectories: true)
+        ensureSpotlightIgnored()
         let stagingRoot = updatesDirectory.appendingPathComponent("staging-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
 

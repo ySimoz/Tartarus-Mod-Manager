@@ -2163,5 +2163,8 @@ final class TartarusManagerTests: XCTestCase {
         XCTAssertEqual(updatedVersion, "9.9.9")
         XCTAssertFalse(fm.fileExists(atPath: targetApp.appendingPathComponent("Contents/Resources/legacy.txt").path))
         XCTAssertFalse(fm.fileExists(atPath: stagingRoot.path))
+
+        await updater.cleanupStaleStagingDirectories()
+        XCTAssertTrue(fm.fileExists(atPath: updatesDir.appendingPathComponent(".metadata_never_index").path))
     }
 }
