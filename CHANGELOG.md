@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.3] - 2026-12-09
+
+### Added
+- **Native macOS support for MelSkin (`zerp-MelSkin` & `zerp-MelSkinHelper`):** Replaced the Windows-only `colormap.exe` dependency with a zero-dependency native C++ generator inside `libHell2Modding.dylib` (`melskin_native.cpp`)—no Python runtime or mod edits required:
+  - A scoped `os.execute` shim (`rom_env.cpp`) intercepts only MelSkin's `colormap.exe` / `colormap.py` command, verifies `--path` stays contained inside `plugins_data/`, and blocks arbitrary shell execution.
+  - PNG layers are decoded via macOS `ImageIO` / `CoreGraphics`, processed through matching dress/hair gradient maps, arm hue-shifting, and alpha compositing, and written to `Custom/custom.png`.
+  - Custom textures are downsampled across 6 mip levels (`512×512` down to `16×16`), compressed to BC7 Mode 6 via a pure-C++ encoder, and written atomically to `zerp-MelSkinCustom.pkg` using macOS `libcompression` (`COMPRESSION_LZ4_RAW`).
+- **`Compatible (native shim)` badge (`ModCompatibility.nativeShim`):** Marks mods whose Windows helpers are handled natively by Tartarus (`zerp-MelSkin`, `zerp-MelSkinHelper`) in Thunderstore while clearing false Windows-binary warnings.
+- **Clickable Windows binary warnings (`WindowsBinaryWarningButton`):** Replaced bare warning icons in **Installed mods** and **Mod library** with a clickable warning badge and explanation popover listing flagged files, plus amber Console warnings on install, library add, and modded launch.
+
+### Fixed
+- **MelSkin Apply freeze / Metal overlay deadlock:** Switched `render_snapshot_on_command_buffer` in `metal_hooks.mm` to `std::try_to_lock` on `g_imgui_mutex` so synchronous `game.UnloadPackages` / `game.LoadPackages` calls inside ImGui callbacks do not deadlock with the Metal Render Thread.
+- **Automatic `plugins_data` `.pkg` registration:** `scan_plugin_data_packages` in `rom_env.cpp` registers `plugins_data/<guid>/*.pkg` (and `720p/`) under `<guid><filename>` on plugin load and after custom `.pkg` generation so relative mod packages resolve and hot-reload cleanly.
+- **Shared library dependency resolution (`AppStore.planLibraryInstall`):** Topologically re-enables disabled dependencies, clones newest stored dependencies from `Store/`, falls back to Thunderstore downloads when missing from `Store/`, reports unresolved dependency IDs, and displays `Add (+N deps)` on library rows.
+
 ## [0.1.2] - 2026-12-06
 
 ### Added

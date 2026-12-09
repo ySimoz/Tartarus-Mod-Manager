@@ -9,7 +9,7 @@ SCHEME="TartarusManager"
 ARCH="arm64"
 
 VERSION="$(awk -F'"' '/MARKETING_VERSION:/{print $2; exit}' "$ROOT_DIR/Manager/project.yml" 2>/dev/null || true)"
-VERSION="${VERSION:-0.1.2}"
+VERSION="${VERSION:-0.1.3}"
 
 DERIVED_DATA="$(mktemp -d "${TMPDIR:-/tmp}/tartarus-release.XXXXXX")"
 DMG_STAGING="$(mktemp -d "${TMPDIR:-/tmp}/tartarus-dmg.XXXXXX")"

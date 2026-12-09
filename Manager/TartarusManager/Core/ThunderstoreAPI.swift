@@ -322,7 +322,7 @@ actor ThunderstoreAPI {
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 12
-        request.setValue("TartarusManager/0.1.2", forHTTPHeaderField: "User-Agent")
+        request.setValue("TartarusManager/0.1.3", forHTTPHeaderField: "User-Agent")
         if fileSize > 0 {
             let start = max(0, fileSize - tailSize)
             let end = max(0, fileSize - 1)
@@ -351,7 +351,7 @@ actor ThunderstoreAPI {
 
         var cdRequest = URLRequest(url: url)
         cdRequest.timeoutInterval = 12
-        cdRequest.setValue("TartarusManager/0.1.2", forHTTPHeaderField: "User-Agent")
+        cdRequest.setValue("TartarusManager/0.1.3", forHTTPHeaderField: "User-Agent")
         cdRequest.setValue("bytes=\(eocd.cdOffset)-\(eocd.cdOffset + eocd.cdSize - 1)", forHTTPHeaderField: "Range")
 
         guard let cdData = await fetchBoundedProbeBytes(
