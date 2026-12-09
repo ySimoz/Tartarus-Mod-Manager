@@ -63,7 +63,15 @@ struct LibraryInstallPlan: Equatable, Sendable {
 final class AppStore {
     var destination: SidebarDestination = .home
     var profiles: [ModProfile] = []
-    var activeProfileID: UUID?
+    var activeProfileID: UUID? {
+        didSet {
+            if let activeProfileID {
+                userDefaults.set(activeProfileID.uuidString, forKey: Self.activeProfileIDKey)
+            } else {
+                userDefaults.removeObject(forKey: Self.activeProfileIDKey)
+            }
+        }
+    }
     private(set) var profileDirectories: [UUID: URL] = [:]
     var storedMods: [StoredMod] = []
     private(set) var storeDirectory: URL?
@@ -80,6 +88,12 @@ final class AppStore {
     var isUpdatingMods = false
     var updatingModIDs: Set<String> = []
     var lastUpdateCheckDate: Date?
+    var availableAppUpdate: AppUpdateRelease?
+    var showingAppUpdateSheet = false
+    var isCheckingForAppUpdate = false
+    var appUpdateInstallPhase: AppUpdateInstallPhase = .idle
+    var appUpdateError: String?
+    private var appUpdateInstallTask: Task<Void, Never>?
     var installingPackageID: String?
     var isRepairingDependencies = false
     var isAddingFromLibrary = false
@@ -106,62 +120,75 @@ final class AppStore {
 
     var launchMode: LaunchMode {
         didSet {
-            UserDefaults.standard.set(launchMode.rawValue, forKey: Self.launchModeKey)
+            userDefaults.set(launchMode.rawValue, forKey: Self.launchModeKey)
         }
     }
 
     var modUpdateMode: ModUpdateMode {
         didSet {
-            UserDefaults.standard.set(modUpdateMode.rawValue, forKey: Self.modUpdateModeKey)
+            userDefaults.set(modUpdateMode.rawValue, forKey: Self.modUpdateModeKey)
         }
     }
 
     var customGamePath: URL? {
         didSet {
-            UserDefaults.standard.set(customGamePath?.path, forKey: Self.customGamePathKey)
+            userDefaults.set(customGamePath?.path, forKey: Self.customGamePathKey)
         }
     }
 
     var hasCompletedInitialSetup: Bool {
         didSet {
-            UserDefaults.standard.set(hasCompletedInitialSetup, forKey: Self.hasCompletedInitialSetupKey)
+            userDefaults.set(hasCompletedInitialSetup, forKey: Self.hasCompletedInitialSetupKey)
         }
     }
 
+    private static let activeProfileIDKey = "TartarusManager.activeProfileID"
     private static let launchModeKey = "TartarusManager.launchMode"
     private static let modUpdateModeKey = "TartarusManager.modUpdateMode"
     private static let customGamePathKey = "TartarusManager.customGamePath"
     private static let legacyCustomGamePathKey = "OlympusManager.customGamePath"
     private static let hasCompletedInitialSetupKey = "TartarusManager.hasCompletedInitialSetup"
 
+    private let userDefaults: UserDefaults
     private let detector = GameDetector()
     private let thunderstore = ThunderstoreAPI()
-    private let profileManager = ProfileManager()
+    private let profileManager: ProfileManager
     private let patcher = BinaryPatcher()
     private let launcher = GameLauncher()
+    private let appUpdater: AppUpdater
 
-    init() {
+    init(
+        userDefaults: UserDefaults = .standard,
+        profileManager: ProfileManager = ProfileManager(),
+        appUpdater: AppUpdater = AppUpdater()
+    ) {
+        self.userDefaults = userDefaults
+        self.profileManager = profileManager
+        self.appUpdater = appUpdater
         SystemCommand.migrateLegacyAppSupportIfNeeded()
-        let defaults = UserDefaults.standard
-        if let rawMode = defaults.string(forKey: Self.launchModeKey),
+        if let rawProfileID = userDefaults.string(forKey: Self.activeProfileIDKey),
+           let storedProfileID = UUID(uuidString: rawProfileID) {
+            activeProfileID = storedProfileID
+        }
+        if let rawMode = userDefaults.string(forKey: Self.launchModeKey),
            let storedMode = LaunchMode(rawValue: rawMode) {
             launchMode = storedMode
         } else {
             launchMode = .direct
         }
-        if let rawUpdateMode = defaults.string(forKey: Self.modUpdateModeKey),
+        if let rawUpdateMode = userDefaults.string(forKey: Self.modUpdateModeKey),
            let storedUpdateMode = ModUpdateMode(rawValue: rawUpdateMode) {
             modUpdateMode = storedUpdateMode
         } else {
             modUpdateMode = .manual
         }
-        if let savedPath = defaults.string(forKey: Self.customGamePathKey) {
+        if let savedPath = userDefaults.string(forKey: Self.customGamePathKey) {
             customGamePath = URL(fileURLWithPath: savedPath)
-        } else if let legacyPath = defaults.string(forKey: Self.legacyCustomGamePathKey) {
-            defaults.set(legacyPath, forKey: Self.customGamePathKey)
+        } else if let legacyPath = userDefaults.string(forKey: Self.legacyCustomGamePathKey) {
+            userDefaults.set(legacyPath, forKey: Self.customGamePathKey)
             customGamePath = URL(fileURLWithPath: legacyPath)
         }
-        hasCompletedInitialSetup = defaults.bool(forKey: Self.hasCompletedInitialSetupKey)
+        hasCompletedInitialSetup = userDefaults.bool(forKey: Self.hasCompletedInitialSetupKey)
         loaderDylibURL = GameLauncher.resolveDylibURL()
     }
 
@@ -182,6 +209,18 @@ final class AppStore {
 
     var isBusyModifyingMods: Bool {
         installingPackageID != nil || isRepairingDependencies || isUpdatingMods || isAddingFromLibrary
+    }
+
+    var isInstallingAppUpdate: Bool {
+        appUpdateInstallPhase.isActive
+    }
+
+    var canCancelAppUpdate: Bool {
+        appUpdateInstallPhase.canCancel
+    }
+
+    var appUpdateTargetStatus: AppUpdateInstallTargetStatus {
+        AppUpdater.installTargetStatus(for: Bundle.main.bundleURL)
     }
 
     var needsFirstLaunchSetup: Bool {
@@ -286,6 +325,10 @@ final class AppStore {
         startGameProcessObservation()
         refreshSteamLaunchStatus()
         await reloadProfiles()
+        Task {
+            await appUpdater.cleanupStaleStagingDirectories()
+            await checkForAppUpdate(automatic: true)
+        }
         await refreshGameDetection()
         if Self.shouldPresentInitialSetup(
             hasCompletedInitialSetup: hasCompletedInitialSetup,
@@ -1298,5 +1341,109 @@ final class AppStore {
         if let idx = profiles.firstIndex(where: { $0.id == updated.id }) {
             profiles[idx] = updated
         }
+    }
+
+    // MARK: - App Updates
+
+    func checkForAppUpdate(automatic: Bool) async {
+        guard !isCheckingForAppUpdate else { return }
+        isCheckingForAppUpdate = true
+        defer { isCheckingForAppUpdate = false }
+
+        do {
+            if let release = try await appUpdater.checkForUpdate(
+                currentVersion: TartarusTheme.appVersion,
+                forceRefresh: !automatic
+            ) {
+                availableAppUpdate = release
+                if automatic {
+                    showingAppUpdateSheet = true
+                }
+            } else {
+                availableAppUpdate = nil
+            }
+        } catch {
+            if !automatic {
+                appUpdateError = error.localizedDescription
+            }
+        }
+    }
+
+    func presentAppUpdateSheet() {
+        guard availableAppUpdate != nil else { return }
+        appUpdateError = nil
+        showingAppUpdateSheet = true
+    }
+
+    func dismissAppUpdateSheet() {
+        guard !isInstallingAppUpdate else { return }
+        showingAppUpdateSheet = false
+        appUpdateError = nil
+    }
+
+    func cancelAppUpdate() {
+        if isInstallingAppUpdate {
+            guard canCancelAppUpdate else { return }
+            appUpdateInstallTask?.cancel()
+            appUpdateInstallTask = nil
+            appUpdateInstallPhase = .idle
+            appUpdateError = nil
+        }
+        showingAppUpdateSheet = false
+    }
+
+    func installAvailableAppUpdate() async {
+        guard let release = availableAppUpdate, !isInstallingAppUpdate else { return }
+        guard !isGameRunning else {
+            appUpdateError = "Stop Hades II before installing the update."
+            return
+        }
+
+        let status = appUpdateTargetStatus
+        guard status.canAutoInstall else {
+            appUpdateError = status.message
+            return
+        }
+
+        appUpdateError = nil
+        appUpdateInstallPhase = .downloading(progress: nil)
+
+        let installTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var prepared: PreparedAppUpdate?
+            do {
+                let result = try await self.appUpdater.prepareUpdateForInstall(
+                    release: release,
+                    currentVersion: TartarusTheme.appVersion
+                ) { phase in
+                    self.appUpdateInstallPhase = phase
+                }
+                prepared = result
+                try Task.checkCancellation()
+
+                self.appUpdateInstallPhase = .relaunching
+                try await self.appUpdater.launchSwapAndRelaunch(
+                    prepared: result,
+                    targetAppURL: Bundle.main.bundleURL
+                )
+                NSApplication.shared.terminate(nil)
+            } catch is CancellationError {
+                if let prepared {
+                    await self.appUpdater.removeStagingDirectory(at: prepared.stagingRootURL)
+                }
+                self.appUpdateInstallPhase = .idle
+                self.appUpdateInstallTask = nil
+            } catch {
+                if let prepared {
+                    await self.appUpdater.removeStagingDirectory(at: prepared.stagingRootURL)
+                }
+                self.appUpdateInstallPhase = .idle
+                self.appUpdateInstallTask = nil
+                self.appUpdateError = error.localizedDescription
+                self.appendLog(LogEntry(stream: .stderr, message: "App update failed: \(error.localizedDescription)"))
+            }
+        }
+        appUpdateInstallTask = installTask
+        await installTask.value
     }
 }

@@ -11,6 +11,7 @@ struct TartarusManagerApp: App {
             ZStack {
                 MainSplitView(
                     store: store,
+                    isStartupSplashPresented: showStartupSplash,
                     homeArrivalPhase: homeArrivalPhase,
                     onHomeOutlineFinished: {
                         homeArrivalPhase = .completed

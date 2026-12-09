@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.4] - 2026-12-10
+
+### Added
+- **In-app version control & automatic self-updater (`AppUpdater`, `AppUpdateSheet`):** Automatically checks GitHub Releases on launch with `If-None-Match` ETag caching and prompts when a newer release is available:
+  - Displays release highlights in a compressed, readable changelog view (stripping repetitive setup/checksum sections) with a toggle to inspect full release notes.
+  - Clicking **Cancel** defers the update and pins an **Update to vX.Y.Z** button directly below the sidebar version footer so you can install whenever ready.
+  - Downloads `.zip` releases over validated GitHub HTTPS URLs, verifies SHA-256 digests (`digest` / `SHA256SUMS.txt`), rejects downgrades or symlink escapes, confirms `codesign --verify --deep --strict` and bundled `libHell2Modding.dylib`, atomically swaps `.app` bundles with backup rollback on failure, and relaunches automatically.
+  - Detects read-only DMG volumes, App Translocation, or non-writable directories before swapping and guides you to **Download on GitHub**.
+
+### Fixed
+- **Active profile persistence (`AppStore.activeProfileID`):** Saves the selected or newly created profile across app restarts via `UserDefaults`, falling back to `Default` only if that profile is deleted.
+
 ## [0.1.3] - 2026-12-09
 
 ### Added

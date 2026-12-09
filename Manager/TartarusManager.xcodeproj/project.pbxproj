@@ -12,8 +12,10 @@
 		205FEF022992AFE0977B20E8 /* ProfileManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 027FF97781D007200DF00719 /* ProfileManager.swift */; };
 		363C0B5E61D649220F9523F4 /* ConsoleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E049DD25799B5CDE81DCB28D /* ConsoleView.swift */; };
 		4534596E906D5340CF7CF8F3 /* TartarusManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFCF6E23C37B4B2930DBEA98 /* TartarusManagerTests.swift */; };
+		4A0F88D60B7E5AC8EA2B67E2 /* AppUpdateSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5A2D02F3097EE25F1B98152 /* AppUpdateSheet.swift */; };
 		4DCFA37F5F0DE3190A06C8E9 /* MainSplitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D90E6DB14A72EDDB4DA081C2 /* MainSplitView.swift */; };
 		65C13C7083424619CC668FF5 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 534D418D0450168EF044C635 /* Assets.xcassets */; };
+		76C08054631859BF8CBD565D /* AppUpdater.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4B7904F6DAA5348208AF581 /* AppUpdater.swift */; };
 		77B767CE7D6213B25A881FCF /* GameDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8E0FB45E74C7B43F45D3698 /* GameDetector.swift */; };
 		81766186E0B077CF095F73FB /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3560C75C2CDA92BFCAEFD3E7 /* SettingsView.swift */; };
 		B1AC4976DCF077E659651F11 /* MarkdownDocumentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDD639B1B96FBA9FB0E678E0 /* MarkdownDocumentView.swift */; };
@@ -64,6 +66,8 @@
 		A8E0FB45E74C7B43F45D3698 /* GameDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameDetector.swift; sourceTree = "<group>"; };
 		AFCF6E23C37B4B2930DBEA98 /* TartarusManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TartarusManagerTests.swift; sourceTree = "<group>"; };
 		C2AA60644DD0F80016A02F49 /* ModCompatibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModCompatibility.swift; sourceTree = "<group>"; };
+		C4B7904F6DAA5348208AF581 /* AppUpdater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdater.swift; sourceTree = "<group>"; };
+		D5A2D02F3097EE25F1B98152 /* AppUpdateSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdateSheet.swift; sourceTree = "<group>"; };
 		D90E6DB14A72EDDB4DA081C2 /* MainSplitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainSplitView.swift; sourceTree = "<group>"; };
 		DA6B263C5DF8F210E4413241 /* TartarusFlameShape.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TartarusFlameShape.swift; sourceTree = "<group>"; };
 		DDD639B1B96FBA9FB0E678E0 /* MarkdownDocumentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownDocumentView.swift; sourceTree = "<group>"; };
@@ -78,6 +82,7 @@
 		0ADD40602033489EA163F19F /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				D5A2D02F3097EE25F1B98152 /* AppUpdateSheet.swift */,
 				E049DD25799B5CDE81DCB28D /* ConsoleView.swift */,
 				4ABB04C00B086153518F8D88 /* HomeView.swift */,
 				E3E9308C269B0611EF3A64B0 /* InstalledModsView.swift */,
@@ -103,6 +108,7 @@
 			isa = PBXGroup;
 			children = (
 				6BD16F02B6F957B37B886002 /* AppStore.swift */,
+				C4B7904F6DAA5348208AF581 /* AppUpdater.swift */,
 				241B080C82995CC556BC17E0 /* BinaryPatcher.swift */,
 				A8E0FB45E74C7B43F45D3698 /* GameDetector.swift */,
 				02634BA5617148B667B7BDB7 /* GameLauncher.swift */,
@@ -289,6 +295,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				DBFDAB5C18B9935396238892 /* AppStore.swift in Sources */,
+				4A0F88D60B7E5AC8EA2B67E2 /* AppUpdateSheet.swift in Sources */,
+				76C08054631859BF8CBD565D /* AppUpdater.swift in Sources */,
 				EB977784486E2E53AA205245 /* BinaryPatcher.swift in Sources */,
 				363C0B5E61D649220F9523F4 /* ConsoleView.swift in Sources */,
 				77B767CE7D6213B25A881FCF /* GameDetector.swift in Sources */,
@@ -340,7 +348,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = TartarusManager/TartarusManager.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				ENABLE_HARDENED_RUNTIME = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Tartarus Manager";
@@ -350,7 +358,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 0.1.3;
+				MARKETING_VERSION = 0.1.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.tartarus.manager;
 				PRODUCT_NAME = TartarusManager;
 				SDKROOT = macosx;
@@ -530,7 +538,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = TartarusManager/TartarusManager.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				ENABLE_HARDENED_RUNTIME = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Tartarus Manager (Debug)";
@@ -540,7 +548,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 0.1.3;
+				MARKETING_VERSION = 0.1.4;
 				PRODUCT_BUNDLE_IDENTIFIER = com.tartarus.manager.debug;
 				PRODUCT_NAME = TartarusManager;
 				SDKROOT = macosx;

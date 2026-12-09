@@ -1872,4 +1872,296 @@ final class TartarusManagerTests: XCTestCase {
         )
         XCTAssertEqual(stored.detectedWindowsBinaries, [])
     }
+
+    @MainActor
+    func testActiveProfilePersistsAcrossAppStoreLaunchesAndFallsBackOnDelete() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("tartarus-profile-persist-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let suiteName = "com.tartarus.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let profileManager = ProfileManager(baseDirectory: tempRoot)
+        let firstLaunch = AppStore(userDefaults: defaults, profileManager: profileManager)
+        await firstLaunch.reloadProfiles()
+        XCTAssertEqual(firstLaunch.activeProfile?.name, "Default")
+
+        await firstLaunch.createProfile(name: "Personal")
+        let personalProfile = try XCTUnwrap(firstLaunch.profiles.first { $0.name == "Personal" })
+        XCTAssertEqual(firstLaunch.activeProfile?.id, personalProfile.id)
+
+        // Switching back to Default then back to Personal persists the latest choice.
+        let defaultProfile = try XCTUnwrap(firstLaunch.profiles.first { $0.name == "Default" })
+        firstLaunch.selectProfile(defaultProfile.id)
+        XCTAssertEqual(firstLaunch.activeProfile?.id, defaultProfile.id)
+        firstLaunch.selectProfile(personalProfile.id)
+        XCTAssertEqual(firstLaunch.activeProfile?.id, personalProfile.id)
+
+        // Simulate closing and reopening the app with the same persisted defaults + disk profiles.
+        let secondLaunch = AppStore(userDefaults: defaults, profileManager: profileManager)
+        await secondLaunch.reloadProfiles()
+        XCTAssertEqual(secondLaunch.activeProfile?.id, personalProfile.id)
+        XCTAssertEqual(secondLaunch.activeProfile?.name, "Personal")
+
+        // Delete the selected profile and confirm subsequent launch falls back cleanly to Default.
+        await secondLaunch.deleteProfile(personalProfile)
+        let thirdLaunch = AppStore(userDefaults: defaults, profileManager: profileManager)
+        await thirdLaunch.reloadProfiles()
+        XCTAssertEqual(thirdLaunch.activeProfile?.id, defaultProfile.id)
+        XCTAssertEqual(thirdLaunch.activeProfile?.name, "Default")
+    }
+
+    func testAppUpdaterParsesGitHubReleaseAndFiltersVersions() throws {
+        let validDigest = String(repeating: "a", count: 64)
+        let payloadJSON = """
+        {
+          "tag_name": "v0.1.4",
+          "name": "Tartarus Mod Manager v0.1.4",
+          "body": "## What's New in v0.1.4\\n\\n- **Profile persistence:** Remembers active profile.",
+          "draft": false,
+          "prerelease": false,
+          "html_url": "https://github.com/ySimoz/Tartarus-Mod-Manager/releases/tag/v0.1.4",
+          "published_at": "2026-12-10T10:00:00Z",
+          "assets": [
+            {
+              "name": "TartarusManager-0.1.4-arm64.dmg",
+              "size": 4200000,
+              "browser_download_url": "https://github.com/ySimoz/Tartarus-Mod-Manager/releases/download/v0.1.4/TartarusManager-0.1.4-arm64.dmg"
+            },
+            {
+              "name": "TartarusManager-0.1.4-arm64.zip",
+              "size": 3650000,
+              "browser_download_url": "https://github.com/ySimoz/Tartarus-Mod-Manager/releases/download/v0.1.4/TartarusManager-0.1.4-arm64.zip",
+              "digest": "sha256:\(validDigest.uppercased())"
+            },
+            {
+              "name": "SHA256SUMS.txt",
+              "size": 196,
+              "browser_download_url": "https://github.com/ySimoz/Tartarus-Mod-Manager/releases/download/v0.1.4/SHA256SUMS.txt"
+            }
+          ]
+        }
+        """
+        let data = Data(payloadJSON.utf8)
+
+        let parsed = try XCTUnwrap(AppUpdater.parseRelease(from: data, currentVersion: "0.1.3"))
+        XCTAssertEqual(parsed.version, "0.1.4")
+        XCTAssertEqual(parsed.tagName, "v0.1.4")
+        XCTAssertEqual(parsed.assetName, "TartarusManager-0.1.4-arm64.zip")
+        XCTAssertEqual(parsed.expectedSHA256, validDigest)
+        XCTAssertEqual(parsed.checksumsURL?.lastPathComponent, "SHA256SUMS.txt")
+        XCTAssertNotNil(parsed.publishedAt)
+
+        // Same or newer current versions must not offer an update.
+        XCTAssertNil(try AppUpdater.parseRelease(from: data, currentVersion: "0.1.4"))
+        XCTAssertNil(try AppUpdater.parseRelease(from: data, currentVersion: "0.2.0"))
+
+        // Draft and prerelease payloads are ignored.
+        let draftData = Data(payloadJSON.replacingOccurrences(of: "\"draft\": false", with: "\"draft\": true").utf8)
+        XCTAssertNil(try AppUpdater.parseRelease(from: draftData, currentVersion: "0.1.3"))
+        let preData = Data(payloadJSON.replacingOccurrences(of: "\"prerelease\": false", with: "\"prerelease\": true").utf8)
+        XCTAssertNil(try AppUpdater.parseRelease(from: preData, currentVersion: "0.1.3"))
+
+        // Untrusted download hosts or non-HTTPS URLs are rejected.
+        let insecureJSON = payloadJSON.replacingOccurrences(
+            of: "https://github.com/ySimoz/Tartarus-Mod-Manager/releases/download/v0.1.4/TartarusManager-0.1.4-arm64.zip",
+            with: "http://github.com/ySimoz/Tartarus-Mod-Manager/releases/download/v0.1.4/TartarusManager-0.1.4-arm64.zip"
+        )
+        XCTAssertThrowsError(try AppUpdater.parseRelease(from: Data(insecureJSON.utf8), currentVersion: "0.1.3"))
+
+        let evilHostJSON = payloadJSON.replacingOccurrences(
+            of: "https://github.com/ySimoz/Tartarus-Mod-Manager/releases/download/v0.1.4/TartarusManager-0.1.4-arm64.zip",
+            with: "https://evil.example.com/TartarusManager-0.1.4-arm64.zip"
+        )
+        XCTAssertThrowsError(try AppUpdater.parseRelease(from: Data(evilHostJSON.utf8), currentVersion: "0.1.3"))
+    }
+
+    func testAppUpdaterCompressesLongReleaseNotesAndStripsBoilerplate() {
+        let longBody = """
+        ## What's New in v0.1.4
+
+        ### New Features
+
+        - **Remember active profile:** Keeps your selected profile across app launches and falls back to Default if removed.
+          - Sub-bullet implementation detail hidden in compact mode.
+        - **Self-update control:** Automatically checks GitHub Releases on launch with an update popup and sidebar trigger that preserves your **important workflow** when updating across releases even with very long descriptions attached to a single bullet entry.
+        - **Fast download verification:** Verifies SHA-256 digests cleanly.
+        - **Clean atomic swap:** Stages alongside Applications.
+        - **Automatic relaunch:** Reopens the updated app.
+        - **Rollback safety:** Restores previous bundle on failure.
+        - **Seventh bullet:** Should be trimmed out of compact summary.
+
+        ## System Requirements
+
+        - **Mac:** Apple Silicon (`arm64`)
+
+        ## First Open on macOS (Gatekeeper)
+
+        ### Option 1 — System Settings
+
+        1. Open System Settings.
+
+        ### Option 2 — Terminal
+
+        ```sh
+        xattr -cr /Applications/TartarusManager.app
+        ```
+
+        ## Checksums (SHA-256)
+
+        ```
+        0000  TartarusManager-0.1.4-arm64.zip
+        ```
+        """
+
+        let notes = AppUpdater.prepareReleaseNotes(longBody)
+        XCTAssertTrue(notes.isTruncated)
+        XCTAssertFalse(notes.fullMarkdown.contains("System Requirements"))
+        XCTAssertFalse(notes.fullMarkdown.contains("First Open on macOS"))
+        XCTAssertFalse(notes.fullMarkdown.contains("Checksums"))
+        XCTAssertFalse(notes.fullMarkdown.contains("xattr -cr"))
+        XCTAssertTrue(notes.fullMarkdown.contains("Seventh bullet"))
+
+        XCTAssertFalse(notes.compactMarkdown.contains("Sub-bullet implementation detail"))
+        XCTAssertFalse(notes.compactMarkdown.contains("Seventh bullet"))
+        XCTAssertTrue(notes.compactMarkdown.contains("Remember active profile"))
+        XCTAssertTrue(notes.compactMarkdown.contains("Rollback safety"))
+    }
+
+    func testAppUpdaterSHA256SumsParsing() {
+        let hash1 = String(repeating: "1", count: 64)
+        let hash2 = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+        let sums = """
+        \(hash1)  TartarusManager-0.1.4-arm64.dmg
+        \(hash2) *tartarusmanager-0.1.4-arm64.zip
+        not-a-valid-hex  TartarusManager-0.1.4-arm64.zip
+        """
+
+        XCTAssertEqual(AppUpdater.parseSHA256Sums(sums, forFilename: "TartarusManager-0.1.4-arm64.zip"), hash2)
+        XCTAssertEqual(AppUpdater.parseSHA256Sums(sums, forFilename: "TartarusManager-0.1.4-arm64.dmg"), hash1)
+        XCTAssertNil(AppUpdater.parseSHA256Sums(sums, forFilename: "missing.zip"))
+    }
+
+    func testAppUpdaterInstallTargetStatusDetection() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("tartarus-target-status-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let writableTarget = tempRoot.appendingPathComponent("TartarusManager.app", isDirectory: true)
+        XCTAssertEqual(AppUpdater.installTargetStatus(for: writableTarget), .ready)
+
+        let translocated = URL(fileURLWithPath: "/private/var/folders/xx/abc/AppTranslocation/UUID/d/TartarusManager.app")
+        XCTAssertEqual(AppUpdater.installTargetStatus(for: translocated), .appTranslocated(translocated.path))
+
+        let dmgVolume = URL(fileURLWithPath: "/Volumes/Tartarus Manager/TartarusManager.app")
+        XCTAssertEqual(AppUpdater.installTargetStatus(for: dmgVolume), .readOnlyVolume(dmgVolume.path))
+    }
+
+    func testAppUpdaterValidatesStagedBundleAndRunsAtomicSwapScript() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("tartarus-swap-test-\(UUID().uuidString)", isDirectory: true)
+        let cacheDir = tempRoot.appendingPathComponent("Cache", isDirectory: true)
+        let updatesDir = tempRoot.appendingPathComponent("Updates", isDirectory: true)
+        let stagingRoot = updatesDir.appendingPathComponent("staging-test", isDirectory: true)
+        let installParent = tempRoot.appendingPathComponent("Applications", isDirectory: true)
+        try fm.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        try fm.createDirectory(at: installParent, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        func buildSignedApp(
+            at appURL: URL,
+            bundleID: String = "com.tartarus.manager",
+            version: String,
+            includeDylib: Bool = true
+        ) throws {
+            let macOSDir = appURL.appendingPathComponent("Contents/MacOS", isDirectory: true)
+            let resourcesDir = appURL.appendingPathComponent("Contents/Resources", isDirectory: true)
+            try fm.createDirectory(at: macOSDir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: resourcesDir, withIntermediateDirectories: true)
+
+            let plist: [String: Any] = [
+                "CFBundleIdentifier": bundleID,
+                "CFBundleName": "TartarusManager",
+                "CFBundleExecutable": "TartarusManager",
+                "CFBundleShortVersionString": version,
+                "CFBundleVersion": "99",
+                "CFBundlePackageType": "APPL",
+            ]
+            let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            try plistData.write(to: appURL.appendingPathComponent("Contents/Info.plist"))
+
+            let execURL = macOSDir.appendingPathComponent("TartarusManager")
+            try "#!/bin/sh\nexit 0\n".write(to: execURL, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: NSNumber(value: Int16(0o755))], ofItemAtPath: execURL.path)
+
+            if includeDylib {
+                try Data("dylib".utf8).write(to: resourcesDir.appendingPathComponent("libHell2Modding.dylib"))
+            }
+
+            let sign = try SystemCommand.run("/usr/bin/codesign", arguments: ["--force", "--deep", "--sign", "-", appURL.path])
+            XCTAssertEqual(sign.exitCode, 0, sign.stderr)
+        }
+
+        let stagedApp = stagingRoot.appendingPathComponent("TartarusManager.app", isDirectory: true)
+        try buildSignedApp(at: stagedApp, version: "9.9.9")
+
+        // Validation succeeds when version is strictly newer and bundle/signature/dylib are intact.
+        XCTAssertNoThrow(try AppUpdater.validateStagedApp(at: stagedApp, currentVersion: "0.1.3"))
+
+        // Downgrade / equal version is rejected.
+        XCTAssertThrowsError(try AppUpdater.validateStagedApp(at: stagedApp, currentVersion: "9.9.9"))
+
+        // Wrong bundle ID is rejected.
+        let wrongIDApp = tempRoot.appendingPathComponent("WrongID.app", isDirectory: true)
+        try buildSignedApp(at: wrongIDApp, bundleID: "com.other.app", version: "9.9.9")
+        XCTAssertThrowsError(try AppUpdater.validateStagedApp(at: wrongIDApp, currentVersion: "0.1.3"))
+
+        // Missing loader dylib is rejected.
+        let noDylibApp = tempRoot.appendingPathComponent("NoDylib.app", isDirectory: true)
+        try buildSignedApp(at: noDylibApp, version: "9.9.9", includeDylib: false)
+        XCTAssertThrowsError(try AppUpdater.validateStagedApp(at: noDylibApp, currentVersion: "0.1.3"))
+
+        // Target existing app gets atomically replaced once the parent PID exits.
+        let targetApp = installParent.appendingPathComponent("TartarusManager.app", isDirectory: true)
+        try buildSignedApp(at: targetApp, version: "0.1.3")
+        try "old".write(to: targetApp.appendingPathComponent("Contents/Resources/legacy.txt"), atomically: true, encoding: .utf8)
+
+        let dummyParent = Process()
+        dummyParent.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        dummyParent.arguments = ["0.3"]
+        try dummyParent.run()
+
+        let updater = AppUpdater(cacheDirectory: cacheDir, updatesDirectory: updatesDir)
+        let prepared = PreparedAppUpdate(stagingRootURL: stagingRoot, stagedAppURL: stagedApp)
+        try await updater.launchSwapAndRelaunch(
+            prepared: prepared,
+            targetAppURL: targetApp,
+            parentPID: dummyParent.processIdentifier,
+            skipRelaunch: true
+        )
+
+        dummyParent.waitUntilExit()
+
+        let targetPlistURL = targetApp.appendingPathComponent("Contents/Info.plist")
+        var updatedVersion: String?
+        for _ in 0 ..< 40 {
+            if let data = try? Data(contentsOf: targetPlistURL),
+               let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+               let version = dict["CFBundleShortVersionString"] as? String,
+               version == "9.9.9",
+               !fm.fileExists(atPath: stagingRoot.path) {
+                updatedVersion = version
+                break
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+
+        XCTAssertEqual(updatedVersion, "9.9.9")
+        XCTAssertFalse(fm.fileExists(atPath: targetApp.appendingPathComponent("Contents/Resources/legacy.txt").path))
+        XCTAssertFalse(fm.fileExists(atPath: stagingRoot.path))
+    }
 }

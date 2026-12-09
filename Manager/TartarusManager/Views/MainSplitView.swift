@@ -12,7 +12,7 @@ enum TartarusTheme {
     static let controlFill = Color.primary.opacity(0.06)
 
     static var appVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.3"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.4"
     }
 
     static var appVersionDisplay: String {
@@ -70,6 +70,7 @@ extension View {
 
 struct MainSplitView: View {
     @Bindable var store: AppStore
+    var isStartupSplashPresented: Bool = false
     var homeArrivalPhase: HomeArrivalPhase = .completed
     var onHomeOutlineFinished: @MainActor () -> Void = {}
     @State private var showingNewProfileSheet = false
@@ -140,6 +141,25 @@ struct MainSplitView: View {
             )
         ) {
             FirstLaunchSetupSheet(store: store)
+        }
+        .sheet(
+            isPresented: Binding(
+                get: {
+                    store.showingAppUpdateSheet
+                        && store.availableAppUpdate != nil
+                        && !isStartupSplashPresented
+                        && !store.showingInitialSetupPrompt
+                },
+                set: { presented in
+                    if !presented {
+                        store.dismissAppUpdateSheet()
+                    }
+                }
+            )
+        ) {
+            if let update = store.availableAppUpdate {
+                AppUpdateSheet(store: store, update: update)
+            }
         }
     }
 
@@ -271,7 +291,12 @@ private struct MainSidebarView: View {
 
             VStack(spacing: 12) {
                 sidebarNavButton(.settings)
-                appVersionFooter
+                VStack(spacing: 8) {
+                    appVersionFooter
+                    if let update = store.availableAppUpdate {
+                        appUpdateSidebarButton(update)
+                    }
+                }
             }
         }
         .padding(.horizontal, 12)
@@ -392,6 +417,39 @@ private struct MainSidebarView: View {
             RoundedRectangle(cornerRadius: 6)
                 .stroke(TartarusTheme.hairline, lineWidth: 1)
         )
+    }
+
+    private func appUpdateSidebarButton(_ update: AppUpdateRelease) -> some View {
+        Button {
+            store.presentAppUpdateSheet()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.down.circle")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(TartarusTheme.accent)
+                    .frame(width: 16, height: 16)
+
+                Text(store.isInstallingAppUpdate ? "Updating..." : "Update to v\(update.version)")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .frame(maxWidth: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(TartarusTheme.accentSubtle)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(TartarusTheme.hairline, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
     }
 
     private func badgeCount(for destination: SidebarDestination) -> Int? {

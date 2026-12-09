@@ -94,9 +94,9 @@ Tartarus Mod Manager automatically inspects Thunderstore archives (and local `.z
 - **macOS:** **macOS 14 Sonoma**, **macOS 15 Sequoia**, **macOS 26 Tahoe**, or **macOS 27+** (Liquid Glass surfaces automatically enable on macOS 26+, with native translucency fallback on macOS 14–15)
 - **Game:** macOS native Steam copy of **Hades II**
 
-## Installation (v0.1.3)
+## Installation (v0.1.4)
 
-1. Download **`TartarusManager-0.1.3-arm64.dmg`** (or `.zip`) from [Releases](../../releases).
+1. Download **`TartarusManager-0.1.4-arm64.dmg`** (or `.zip`) from [Releases](../../releases).
 2. Open the `.dmg` and drag **Tartarus Manager.app** into **Applications**.
 3. Approve the app in macOS Gatekeeper on first open (it is ad-hoc signed without a paid Apple Developer ID):
 
