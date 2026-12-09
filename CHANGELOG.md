@@ -4,10 +4,10 @@
 
 ### Added
 - **Native macOS support for MelSkin (`zerp-MelSkin` & `zerp-MelSkinHelper`):** Replaced the Windows-only `colormap.exe` dependency with a zero-dependency native C++ generator inside `libHell2Modding.dylib` (`melskin_native.cpp`)—no Python runtime or mod edits required:
-  - A scoped `os.execute` shim (`rom_env.cpp`) intercepts only MelSkin's `colormap.exe` / `colormap.py` command, verifies `--path` stays contained inside `plugins_data/`, and blocks arbitrary shell execution.
+  - A scoped `os.execute` shim (`rom_env.cpp`)—a lightweight translator layer inside Tartarus that catches a mod's Windows-only call and runs a native macOS replacement instead—intercepts only MelSkin's `colormap.exe` / `colormap.py` command, verifies `--path` stays contained inside `plugins_data/`, and blocks arbitrary shell execution.
   - PNG layers are decoded via macOS `ImageIO` / `CoreGraphics`, processed through matching dress/hair gradient maps, arm hue-shifting, and alpha compositing, and written to `Custom/custom.png`.
   - Custom textures are downsampled across 6 mip levels (`512×512` down to `16×16`), compressed to BC7 Mode 6 via a pure-C++ encoder, and written atomically to `zerp-MelSkinCustom.pkg` using macOS `libcompression` (`COMPRESSION_LZ4_RAW`).
-- **`Compatible (native shim)` badge (`ModCompatibility.nativeShim`):** Marks mods whose Windows helpers are handled natively by Tartarus (`zerp-MelSkin`, `zerp-MelSkinHelper`) in Thunderstore while clearing false Windows-binary warnings.
+- **`Adapted for macOS` badge (`ModCompatibility.nativeShim`):** Displays `Adapted` in Thunderstore lists and `Adapted for macOS` in package details for mods handled via Tartarus's native macOS shims (`zerp-MelSkin`, `zerp-MelSkinHelper`), while clearing false Windows-binary warnings.
 - **Clickable Windows binary warnings (`WindowsBinaryWarningButton`):** Replaced bare warning icons in **Installed mods** and **Mod library** with a clickable warning badge and explanation popover listing flagged files, plus amber Console warnings on install, library add, and modded launch.
 
 ### Fixed

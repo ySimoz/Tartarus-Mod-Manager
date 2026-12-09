@@ -86,7 +86,7 @@ Tartarus Mod Manager automatically inspects Thunderstore archives (and local `.z
 - **`macOS compatible`:** No Windows binaries were detected in the archive.
 - **`Windows binaries`:** Lists the exact incompatible Windows files before you install (and flags installed mods with a warning icon).
 - **`Provided by native loader` / `Not needed with Tartarus`:** Windows loader and manager packages (`Hell2Modding`, `ReturnOfModding`, `r2modman`) are already handled natively by Tartarus.
-- **`Compatible (native shim)`:** Mods whose Windows-only helpers are handled natively by Tartarus on macOS (such as `MelSkin` / `MelSkinHelper`).
+- **`Adapted for macOS`:** Mods whose Windows-only helpers are handled natively by Tartarus on macOS (such as `MelSkin` / `MelSkinHelper`).
 
 ## System Requirements
 

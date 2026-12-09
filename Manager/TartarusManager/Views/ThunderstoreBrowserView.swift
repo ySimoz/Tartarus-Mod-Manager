@@ -170,7 +170,7 @@ private struct ThunderstorePackageRow: View, Equatable {
                         Text("Windows tool")
                             .font(.caption2)
                     } else if compatibility == .nativeShim {
-                        Text("Native shim")
+                        Text("Adapted")
                             .font(.caption2)
                     }
                 }
@@ -436,7 +436,7 @@ private struct ThunderstorePackageDetailView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         case .nativeShim:
-            Label("Compatible (native shim)", systemImage: "checkmark.circle")
+            Label("Adapted for macOS", systemImage: "checkmark.circle")
                 .font(.caption)
                 .foregroundStyle(TartarusTheme.accent)
         case .incompatibleWindows:
