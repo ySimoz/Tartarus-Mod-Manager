@@ -445,6 +445,89 @@ final class TartarusManagerTests: XCTestCase {
         XCTAssertNil(field.currentEditor())
     }
 
+    @MainActor
+    func testThunderstoreSearchFieldKeepsFocusWhenResultsToggleEmpty() throws {
+        func findSearchField(in view: NSView) -> ThunderstoreSearchInputField? {
+            if let field = view as? ThunderstoreSearchInputField {
+                return field
+            }
+            for subview in view.subviews {
+                if let found = findSearchField(in: subview) {
+                    return found
+                }
+            }
+            return nil
+        }
+
+        let version = ThunderstoreVersion(
+            uuid4: UUID().uuidString,
+            name: "DemoMod",
+            fullName: "Author-DemoMod-1.0.0",
+            versionNumber: "1.0.0",
+            description: "Test package",
+            downloadURL: "https://example.com/Author-DemoMod.zip",
+            downloads: 100,
+            fileSize: 1024,
+            icon: "",
+            dependencies: [],
+            websiteURL: "",
+            dateCreated: "2026-01-01T00:00:00Z"
+        )
+        let pkg = ThunderstorePackage(
+            uuid4: UUID().uuidString,
+            name: "DemoMod",
+            fullName: "Author-DemoMod",
+            owner: "Author",
+            packageURL: "https://thunderstore.io/c/hades-ii/p/Author/DemoMod/",
+            ratingScore: 1,
+            categories: [],
+            isDeprecated: false,
+            isPinned: false,
+            dateUpdated: "2026-01-01T00:00:00Z",
+            versions: [version]
+        )
+
+        let store = AppStore()
+        store.activeCatalog = [pkg]
+        store.packageCompatibility[pkg.id] = .compatible
+
+        let hostingView = NSHostingView(rootView: ThunderstoreBrowserView(store: store))
+        hostingView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = hostingView
+        window.makeKeyAndOrderFront(nil)
+        hostingView.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        let initialField = try XCTUnwrap(findSearchField(in: hostingView))
+        XCTAssertTrue(window.makeFirstResponder(initialField))
+        let editor = try XCTUnwrap(initialField.currentEditor() as? NSTextView)
+
+        editor.string = "DemoModx"
+        editor.didChangeText()
+        hostingView.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        XCTAssertTrue(findSearchField(in: hostingView) === initialField)
+        XCTAssertNotNil(initialField.currentEditor())
+
+        editor.string = "DemoMod"
+        editor.didChangeText()
+        hostingView.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        XCTAssertTrue(findSearchField(in: hostingView) === initialField)
+        XCTAssertNotNil(initialField.currentEditor())
+    }
+
     func testMarkdownParserBlocksAndHTMLCleanup() {
         let markdown = """
         <!-- hidden comment

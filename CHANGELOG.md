@@ -11,6 +11,7 @@
 
 ### Fixed
 - **Active profile persistence (`AppStore.activeProfileID`):** Saves the selected or newly created profile across app restarts via `UserDefaults`, falling back to `Default` only if that profile is deleted.
+- **Thunderstore search bar focus (`ThunderstorePackageListView`, `ThunderstoreSearchField`):** Replaced the `Group` container under `.safeAreaInset` with `ZStack` so toggling empty search results no longer destroys and unfocuses the search field; expanded the focus/outside-click hitbox to the full 32pt search pill and deferred `makeFirstResponder` out of `updateNSView`.
 
 ## [0.1.3] - 2026-12-09
 

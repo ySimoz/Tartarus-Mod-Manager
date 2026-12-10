@@ -82,7 +82,7 @@ final class AppStore {
     var loaderDylibURL: URL?
 
     var catalog: [ThunderstorePackage] = []
-    private(set) var activeCatalog: [ThunderstorePackage] = []
+    var activeCatalog: [ThunderstorePackage] = []
     private var catalogByLowercasedFullName: [String: ThunderstorePackage] = [:]
     var isLoadingCatalog = false
     var isCheckingForUpdates = false

@@ -63,7 +63,7 @@ private struct ThunderstorePackageListView: View {
         let installedIDs = Set((store.activeProfile?.mods ?? []).map { $0.id.lowercased() })
         let updateIDs = Set(store.availableUpdates.map { $0.id.lowercased() })
 
-        Group {
+        ZStack {
             if store.isLoadingCatalog && store.activeCatalog.isEmpty {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -497,9 +497,7 @@ private struct ThunderstoreSearchField: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .onTapGesture {
-                        focusRequestID += 1
-                    }
+                    .allowsHitTesting(false)
 
                 ThunderstoreSearchInputRepresentable(
                     text: $text,
@@ -524,6 +522,13 @@ private struct ThunderstoreSearchField: View {
             }
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32)
+            .background(
+                Color.clear
+                    .contentShape(Capsule())
+                    .onTapGesture {
+                        focusRequestID += 1
+                    }
+            )
             .tartarusGlassSurface(in: Capsule(), interactive: true)
             .overlay(
                 Capsule()
@@ -630,7 +635,12 @@ private struct ThunderstoreSearchInputRepresentable: NSViewRepresentable {
         }
         if focusRequestID != context.coordinator.lastFocusRequestID {
             context.coordinator.lastFocusRequestID = focusRequestID
-            nsView.window?.makeFirstResponder(nsView)
+            if nsView.currentEditor() == nil {
+                DispatchQueue.main.async { [weak nsView] in
+                    guard let nsView, nsView.currentEditor() == nil else { return }
+                    nsView.window?.makeFirstResponder(nsView)
+                }
+            }
         }
     }
 
@@ -672,7 +682,7 @@ private struct ThunderstoreSearchInputRepresentable: NSViewRepresentable {
                             return
                         }
                         let point = textField.convert(event.locationInWindow, from: nil)
-                        if !textField.bounds.contains(point) {
+                        if !textField.bounds.insetBy(dx: -32, dy: -7).contains(point) {
                             window.makeFirstResponder(nil)
                             self.handleFocusChange(false, for: textField)
                         }
