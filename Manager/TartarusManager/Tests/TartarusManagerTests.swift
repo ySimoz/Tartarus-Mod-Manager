@@ -1075,7 +1075,7 @@ final class TartarusManagerTests: XCTestCase {
 
         XCTAssertThrowsError(try ProfileManager.validateZipEntryNames(["C:\\Windows\\system32\\cmd.exe"]))
         XCTAssertThrowsError(try ProfileManager.validateZipEntryNames(["/abs/path.lua"]))
-        XCTAssertThrowsError(try ProfileManager.validateZipEntryNames(Array(repeating: "a.lua", count: 5_001)))
+        XCTAssertThrowsError(try ProfileManager.validateZipEntryNames(Array(repeating: "a.lua", count: 50_001)))
     }
 
     func testSecurityURLAllowlistAndImageGuard() throws {
@@ -2249,5 +2249,51 @@ final class TartarusManagerTests: XCTestCase {
 
         await updater.cleanupStaleStagingDirectories()
         XCTAssertTrue(fm.fileExists(atPath: updatesDir.appendingPathComponent(".metadata_never_index").path))
+    }
+
+    func testDownloadPackageRejectsDeclaredOversizedArchiveBeforeNetwork() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tartarus-oversized-dl-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let api = ThunderstoreAPI(cacheDirectory: tempRoot)
+        let version = ThunderstoreVersion(
+            uuid4: UUID().uuidString,
+            name: "BigMod",
+            fullName: "Author-BigMod-1.0.0",
+            versionNumber: "1.0.0",
+            description: "Too large",
+            downloadURL: "https://thunderstore.io/package/download/Author/BigMod/1.0.0/",
+            downloads: 1,
+            fileSize: Int(ThunderstoreAPI.maxArchiveBytes + 1),
+            icon: "",
+            dependencies: [],
+            websiteURL: "",
+            dateCreated: "2026-01-01T00:00:00Z"
+        )
+        let package = ThunderstorePackage(
+            uuid4: UUID().uuidString,
+            name: "BigMod",
+            fullName: "Author-BigMod",
+            owner: "Author",
+            packageURL: "https://thunderstore.io/c/hades-ii/p/Author/BigMod/",
+            ratingScore: 0,
+            categories: [],
+            isDeprecated: false,
+            isPinned: false,
+            dateUpdated: "2026-01-01T00:00:00Z",
+            versions: [version]
+        )
+        let item = ResolvedInstallItem(package: package, version: version)
+
+        do {
+            _ = try await api.downloadPackage(item)
+            XCTFail("Expected ThunderstoreError.archiveTooLarge")
+        } catch let error as ThunderstoreError {
+            guard case .archiveTooLarge = error else {
+                return XCTFail("Unexpected ThunderstoreError: \(error)")
+            }
+        }
     }
 }

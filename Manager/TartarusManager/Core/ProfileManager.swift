@@ -699,7 +699,7 @@ actor ProfileManager {
         }
     }
 
-    nonisolated static func validateZipEntryNames(_ entries: [String], maxEntryCount: Int = 5_000) throws {
+    nonisolated static func validateZipEntryNames(_ entries: [String], maxEntryCount: Int = 50_000) throws {
         guard entries.count <= maxEntryCount else {
             throw ProfileManagerError.unsafeArchive("Archive contains too many entries")
         }
@@ -723,8 +723,8 @@ actor ProfileManager {
 
     nonisolated static func validateZipArchive(
         at zipURL: URL,
-        maxEntryCount: Int = 5_000,
-        maxArchiveBytes: Int64 = 256 * 1024 * 1024
+        maxEntryCount: Int = 50_000,
+        maxArchiveBytes: Int64 = ThunderstoreAPI.maxArchiveBytes
     ) throws {
         let values = try zipURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isSymbolicLink != true, values.isRegularFile == true else {
@@ -741,8 +741,8 @@ actor ProfileManager {
 
     nonisolated static func validateExtractedTree(
         at root: URL,
-        maxFileCount: Int = 5_000,
-        maxTotalBytes: Int64 = 512 * 1024 * 1024
+        maxFileCount: Int = 50_000,
+        maxTotalBytes: Int64 = Int64(20) * 1024 * 1024 * 1024
     ) throws {
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(

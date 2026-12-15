@@ -28,7 +28,7 @@ actor ThunderstoreAPI {
 
     private static let indexEndpoint = URL(string: "https://thunderstore.io/c/hades-ii/api/v1/package/")!
     private static let cacheFreshnessInterval: TimeInterval = 15 * 60
-    nonisolated static let maxArchiveBytes: Int64 = 256 * 1024 * 1024
+    nonisolated static let maxArchiveBytes: Int64 = Int64(4) * 1024 * 1024 * 1024
     nonisolated static let nativeProvidedPackages: Set<String> = [
         "hell2modding-hell2modding",
         "returnofmodding-returnofmodding",
@@ -159,6 +159,9 @@ actor ThunderstoreAPI {
 
         guard let url = Self.validatedDownloadURL(from: item.version.downloadURL) else {
             throw ThunderstoreError.invalidURL(item.version.downloadURL)
+        }
+        if item.version.fileSize > 0, Int64(item.version.fileSize) > Self.maxArchiveBytes {
+            throw ThunderstoreError.archiveTooLarge
         }
 
         var request = URLRequest(url: url)
