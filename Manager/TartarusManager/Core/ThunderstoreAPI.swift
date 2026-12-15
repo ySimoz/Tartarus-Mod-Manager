@@ -90,6 +90,7 @@ actor ThunderstoreAPI {
         }
 
         var request = URLRequest(url: Self.indexEndpoint)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 20
         if !forceRefresh, let etag = existingMeta?.etag {
             request.setValue(etag, forHTTPHeaderField: "If-None-Match")

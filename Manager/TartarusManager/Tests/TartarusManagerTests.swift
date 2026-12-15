@@ -2296,4 +2296,96 @@ final class TartarusManagerTests: XCTestCase {
             }
         }
     }
+
+    func testAppUpdaterCheckForUpdateBypassesURLCache() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("tartarus-updater-cache-\(UUID().uuidString)", isDirectory: true)
+        let cacheDir = tempRoot.appendingPathComponent("Cache", isDirectory: true)
+        let updatesDir = tempRoot.appendingPathComponent("Updates", isDirectory: true)
+        try fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: updatesDir, withIntermediateDirectories: true)
+        defer {
+            CapturingURLProtocol.setHandler(nil)
+            try? fm.removeItem(at: tempRoot)
+        }
+
+        let payload = """
+        {
+          "tag_name": "v0.1.5",
+          "name": "Tartarus Mod Manager v0.1.5",
+          "body": "## What's New in v0.1.5\\n\\n### Fixed\\n- Large mod support.",
+          "draft": false,
+          "prerelease": false,
+          "html_url": "https://github.com/ySimoz/Tartarus-Mod-Manager/releases/tag/v0.1.5",
+          "published_at": "2026-12-15T09:49:32Z",
+          "assets": [
+            {
+              "name": "TartarusManager-0.1.5-arm64.zip",
+              "browser_download_url": "https://github.com/ySimoz/Tartarus-Mod-Manager/releases/download/v0.1.5/TartarusManager-0.1.5-arm64.zip",
+              "size": 3714724,
+              "digest": "sha256:d836758d73f77bd15713ef6c4d03a354d30b0510b6b8c61c40247fd96fc7e3e5"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let lock = NSLock()
+        nonisolated(unsafe) var capturedCachePolicy: URLRequest.CachePolicy?
+        CapturingURLProtocol.setHandler { request in
+            lock.lock()
+            capturedCachePolicy = request.cachePolicy
+            lock.unlock()
+            let response = HTTPURLResponse(
+                url: try XCTUnwrap(request.url),
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["ETag": "\"v015-etag\""]
+            )!
+            return (response, payload)
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CapturingURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let updater = AppUpdater(cacheDirectory: cacheDir, updatesDirectory: updatesDir, session: session)
+
+        let release = try await updater.checkForUpdate(currentVersion: "0.1.4", forceRefresh: false)
+        XCTAssertEqual(capturedCachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertEqual(release?.version, "0.1.5")
+    }
+}
+
+private final class CapturingURLProtocol: URLProtocol, @unchecked Sendable {
+    typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var handler: Handler?
+
+    static func setHandler(_ newHandler: Handler?) {
+        lock.lock()
+        handler = newHandler
+        lock.unlock()
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.lock.lock()
+        let activeHandler = Self.handler
+        Self.lock.unlock()
+        guard let activeHandler else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        do {
+            let (response, data) = try activeHandler(request)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
 }

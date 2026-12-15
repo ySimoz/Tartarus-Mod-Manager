@@ -5,6 +5,7 @@
 ### Fixed
 - **Large mod downloads & updates (`ThunderstoreAPI`, `ProfileManager`):** Raised mod archive limits from 256 MiB / 512 MiB extracted / 5,000 entries to **4 GiB** compressed, **20 GiB** extracted, and **50,000** entries so large mods like `Zagreus_Journey` (v2.0.0, 1.75 GiB compressed) download and update cleanly, while keeping zip-slip, symlink, containment, and the self-updater's 256 MiB cap intact.
 - **Pre-download size check (`ThunderstoreAPI.downloadPackage`):** Rejects archives whose declared Thunderstore `file_size` exceeds the 4 GiB cap immediately before starting the download instead of failing after transfer completes.
+- **Self-updater & catalog ETag caching (`AppUpdater`, `ThunderstoreAPI`):** Set `cachePolicy = .reloadIgnoringLocalCacheData` on manual `If-None-Match` requests so `URLSession`'s `URLCache` cannot serve stale response bodies paired with newer ETag headers.
 
 ## [0.1.4] - 2026-12-10
 
