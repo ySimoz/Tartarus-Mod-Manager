@@ -12,7 +12,7 @@ enum TartarusTheme {
     static let controlFill = Color.primary.opacity(0.06)
 
     static var appVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.4"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.5"
     }
 
     static var appVersionDisplay: String {
